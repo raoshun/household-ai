@@ -24,6 +24,7 @@ from app.agent.events import AgentEventType
 from app.agent.permissions import PermissionBroker
 from app.clock import tokyo_iso
 from app.config import Settings, load_settings
+from app.services.advisor import HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
 from app.services.agent_tools import AgentRuleContext, build_agent_rule_tools
 from app.services.audit import AuditTrail, ConversationLog, JudgmentStore
 from app.services.exceptions import (
@@ -544,6 +545,7 @@ class ChatService:
             tools = build_rule_tools(tool_ctx, only=self._rule_tool_names())
         handle = await self._runtime.create_session(
             model=model or self._settings.model,
+            system_message=HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE,
             tools=tools,
         )
         self._sessions[handle.session_id] = conversation_id

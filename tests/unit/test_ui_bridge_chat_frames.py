@@ -16,6 +16,7 @@ import pytest
 from app.agent.provider import ProviderHealth, SessionRequest
 from app.agent.runtime import AgentRuntime
 from app.config import Settings
+from app.services.advisor import HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
 from app.services.chat import ChatService, _TurnRecord
 from app.services.exceptions import UnknownThreadError
 from app.services.session_events import SESSION_EVENT_FRAME_TYPES, MonitorEventType
@@ -229,6 +230,8 @@ async def test_open_session_starts_runtime_and_binds_hub_and_tool_context() -> N
     assert provider.requests[0].model == "qwen3:8b"
     names = {declaration.name for declaration in provider.requests[0].tools}
     assert {"search_rules", "get_rule", "propose_rule", "evaluate_rule"} == names
+    # 決定 2.10: provider の system_message で §6.1 の rôle を宣言する
+    assert provider.requests[0].system_message == HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
     assert thread.session_id in provider.sessions
     assert service._sessions[thread.session_id] == thread.thread_id
     assert service._hub.conversation_for_session(thread.session_id) == thread.thread_id

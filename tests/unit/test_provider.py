@@ -933,3 +933,36 @@ async def test_skills_loaded_event_populates_snapshot(tmp_path: Path) -> None:
     assert [skill.name for skill in skills] == ["builtin:household-advisor"]
     assert skills[0].user_invocable is True
     assert skills[0].path is not None
+
+
+async def test_skills_loaded_event_exposes_both_household_skills(
+    tmp_path: Path,
+) -> None:
+    # 決定 2.9: session snapshot に両 household skill が現れることを固定する。
+    session, fake = await _open(tmp_path)
+    fake.last_session.emit(
+        SdkEvent(
+            "session.skills_loaded",
+            Data(
+                skills=[
+                    Data(
+                        name="household-advisor",
+                        source="repo",
+                        enabled=True,
+                        user_invocable=True,
+                        path=str(Path("skills/household-advisor/SKILL.md")),
+                    ),
+                    Data(
+                        name="rule-management",
+                        source="repo",
+                        enabled=True,
+                        user_invocable=True,
+                        path=str(Path("skills/rule-management/SKILL.md")),
+                    ),
+                ]
+            ),
+        )
+    )
+    skills = session.snapshot().skills
+    assert {skill.name for skill in skills} == {"household-advisor", "rule-management"}
+    assert all(skill.enabled and skill.user_invocable for skill in skills)
