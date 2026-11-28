@@ -39,6 +39,7 @@ from app.services.exceptions import (
     UnknownTurnError,
 )
 from app.services.hub import ApprovalBroadcaster, MonitorHub
+from app.services.judgment_logs import JudgmentLogStore, TurnJudgmentRecorder
 from app.services.permissions_api import PermissionBrokerFacade
 from app.services.rules import RuleStore
 from app.services.session_events import (
@@ -185,6 +186,7 @@ class ChatService:
         rules: RuleStore | None = None,
         logs: ConversationLog | None = None,
         judgments: JudgmentStore | None = None,
+        judgment_logs: JudgmentLogStore | None = None,
         audit: AuditTrail | None = None,
         hub: MonitorHub | None = None,
         settings: Settings | None = None,
@@ -205,6 +207,12 @@ class ChatService:
         self._rules = rules if rules is not None else RuleStore()
         self._logs = logs if logs is not None else ConversationLog()
         self._judgments = judgments if judgments is not None else JudgmentStore()
+        self._judgment_logs = (
+            judgment_logs
+            if judgment_logs is not None
+            else JudgmentLogStore(self._settings.database_path)
+        )
+        self._turn_judgments = TurnJudgmentRecorder()
         self._audit = audit if audit is not None else AuditTrail()
         self._hub = (
             hub
@@ -371,6 +379,8 @@ class ChatService:
             turn_id=resolved_turn,
         )
         self._frame_history(thread.thread_id).append(frame_dict)
+        if frame_dict["event_type"] in TERMINAL_FRAME_EVENTS:
+            self._finalize_turn_judgment(thread, frame_dict)
         for subscription in list(self._subscriptions.get(thread.thread_id, ())):
             queue = subscription.frames
             if queue.full():
@@ -385,6 +395,49 @@ class ChatService:
         seq = self._seq.get(thread_id, 0) + 1
         self._seq[thread_id] = seq
         return seq
+
+    def _finalize_turn_judgment(
+        self, thread: Thread, frame_dict: dict[str, Any]
+    ) -> None:
+        """terminal frame でターン中の判断ログを judgment_logs へ 1 行保存する (§11.6).
+
+        pump 未実装のため message_id は未解決のまま残り、frame の turn_id を
+        代用に使う (contract §7 既定の session 解決待ちと同じ扱い)。
+        """
+        turn_id = frame_dict.get("turn_id")
+        if not isinstance(turn_id, str) or not turn_id:
+            return
+        record = self._turn_by_id.get(turn_id)
+        conversation_id = (
+            record.conversation_id if record is not None else thread.thread_id
+        )
+        message_id = frame_dict["payload"].get("message_id")
+        self.finalize_turn_judgment(
+            conversation_id,
+            turn_id,
+            message_id=message_id if isinstance(message_id, str) else None,
+            model=thread.model,
+        )
+
+    def finalize_turn_judgment(
+        self,
+        conversation_id: str,
+        turn_key: str,
+        *,
+        message_id: str | None = None,
+        model: str | None = None,
+    ) -> int | None:
+        """recorder 蓄積を judgment_logs へ書き、行 id を返す (蓄積なしは None)."""
+        applied = self._turn_judgments.take(turn_key)
+        if not applied:
+            return None
+        return self._judgment_logs.record(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            applied_rules=applied,
+            provider=self._settings.provider.value,
+            model=model,
+        )
 
     def _rule_tool_names(self) -> Sequence[str] | None:
         """demo ルール tool を session へ載せるか (§7 DEMO_RULE_TOOLS)."""
@@ -532,6 +585,7 @@ class ChatService:
                 conversation_id=conversation_id,
                 db_path=self._settings.database_path,
                 rules_root=self._settings.rules_dir,
+                judgment_recorder=self._turn_judgments,
             )
             tools = build_agent_rule_tools(tool_ctx)
         else:
