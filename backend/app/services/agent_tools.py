@@ -23,6 +23,7 @@ from app.models.rule import (
 )
 from app.repositories import rule_repository
 from app.services.audit import AuditTrail
+from app.services.judgment_logs import TurnJudgmentRecorder
 from app.services.search_service import search_rules, split_search_text
 
 logger = logging.getLogger("household-ai.services.agent_tools")
@@ -45,9 +46,41 @@ class AgentRuleContext:
     broker: PermissionBroker
     audit: AuditTrail
     session_id: str | None = None
+    judgment_recorder: TurnJudgmentRecorder | None = None
+    turn_key: str | None = None
 
     def bind_session(self, session_id: str | None) -> None:
         self.session_id = session_id
+        if self.judgment_recorder is not None and session_id is not None:
+            # turn_key が未設定のまま session が解決した場合は session_id をキーに寄せる
+            key = self.turn_key or session_id
+            self.judgment_recorder.rebind_turn(self.turn_key, key)
+
+    def record_judgment(
+        self,
+        rule_id: str | int,
+        version: int,
+        source: str,
+        tool_name: str,
+    ) -> None:
+        # turn pump 未実装でキーが無い (conversation 単位しか解決できない) 場合は
+        # 判断ログを蓄積しない。tool 実行そのものは成功扱いのまま進める。
+        if self.judgment_recorder is None:
+            return
+        key = self.turn_key or self.session_id
+        if key is None:
+            return
+        try:
+            self.judgment_recorder.record(
+                key,
+                conversation_id=self.conversation_id,
+                rule_id=str(rule_id),
+                version=int(version),
+                source=source,
+                tool_name=tool_name,
+            )
+        except (TypeError, ValueError):
+            logger.warning("judgment_log_record_failed", extra={"tool": tool_name})
 
 
 def _deny(reason: str, *, detail: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -158,6 +191,13 @@ def _search(ctx: AgentRuleContext, arguments: dict[str, Any]) -> dict[str, Any]:
     except sqlite3.Error as exc:
         logger.exception("search_rules_failed")
         return {"error": "rule_search_failed", "results": [], "detail": str(exc)}
+    for item in results:
+        ctx.record_judgment(
+            str(item["id"]),
+            int(item["current_version"]),
+            source="search_hit",
+            tool_name="search_rules",
+        )
     return {"results": results}
 
 
@@ -185,6 +225,12 @@ def _get(ctx: AgentRuleContext, arguments: dict[str, Any]) -> dict[str, Any]:
         return {"found": False, "rule_id": rule_id, "error": str(exc)}
     except (OSError, sqlite3.Error) as exc:
         return {"found": False, "rule_id": rule_id, "error": str(exc)}
+    ctx.record_judgment(
+        rule_id,
+        front_matter.version,
+        source="get_rule",
+        tool_name="get_rule",
+    )
     return {
         "found": True,
         "rule_id": rule_id,
@@ -373,6 +419,13 @@ def _evaluate(ctx: AgentRuleContext, arguments: dict[str, Any]) -> dict[str, Any
         "候補の適用対象を確認してください。",
         "例外条件と判断基準を確認してください。",
     ]
+    for item in related:
+        ctx.record_judgment(
+            str(item["id"]),
+            int(item["version"]),
+            source="evaluate_related",
+            tool_name="evaluate_rule",
+        )
     return {
         "related_rules": related,
         "duplicate_possible": duplicate,
