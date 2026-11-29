@@ -28,6 +28,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.agui import router as agui_router
 from app.api.approvals import router as approvals_router
 from app.api.auth import build_authenticator, install_unauthenticated_handler
 from app.api.chat import router as chat_router
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(rules_router)
     app.include_router(approvals_router)
     app.include_router(chat_router)
+    app.include_router(agui_router)
 
     # liveness だけ。compose の api healthcheck が 無 認証 で 叩ける 必要 が ある
     # (docker-compose.yml L147-L152、Phase 0 UI 契約 §「GET /api/health」)。
