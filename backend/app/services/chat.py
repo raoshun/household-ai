@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from app.agent import AgentRuntime
+from app.agent import AgentRuntime, CopilotAgentProvider
 from app.agent.events import AgentEvent, AgentEventType
 from app.agent.permissions import PermissionBroker
 from app.clock import tokyo_iso, tokyo_now
@@ -211,8 +211,6 @@ class ChatService:
         monitor_heartbeat_seconds: float | None = None,
     ) -> None:
         self._settings = settings if settings is not None else load_settings()
-        self._owns_runtime = runtime is None
-        self._runtime = runtime if runtime is not None else AgentRuntime(self._settings)
         # chat glue が呼ぶ approvals(session_id=...) / resolve_permission は
         # permissions_api.PermissionBrokerFacade 側の名前 (§4/§5)。
         self._broker = (
@@ -222,6 +220,23 @@ class ChatService:
                 timeout_seconds=self._settings.permission_timeout_seconds
             )
         )
+        self._owns_runtime = runtime is None
+        # §2.5.4: approval_mode="ask" tool を family 判断で待機させる。runtime を
+        # 渡さない既定構成では broker の request_permission を permission_hook に
+        # 結ぶ (§12.4 slice A の自動解決は Phase 3 で終了)。外部注入 runtime は
+        # 呼び出し側の結線に従う。
+        self._hitl_hooked = False
+        if runtime is not None:
+            self._runtime = runtime
+        else:
+            self._runtime = AgentRuntime(
+                self._settings,
+                provider=CopilotAgentProvider(
+                    self._settings,
+                    permission_hook=self._broker.request_permission,
+                ),
+            )
+            self._hitl_hooked = True
         self._rules = rules if rules is not None else RuleStore()
         self._logs = logs if logs is not None else ConversationLog()
         self._judgments = judgments if judgments is not None else JudgmentStore()
@@ -1098,18 +1113,21 @@ class ChatService:
             ):
                 self._apply_tool_event(thread, record, state, event)
             elif event.type is AgentEventType.PERMISSION_REQUEST:
-                # provider に permission_hook を結んでいない slice A では自動解決
-                # のため approval 登録なしの通知 frame に留める (§12.4).
-                self._publish_monitor(
-                    thread,
-                    MonitorEventType.PERMISSION_REQUESTED,
-                    {
-                        "auto_approved": True,
-                        "message": f"tool 実行の承認要求: {event.tool_name}",
-                        "tool_name": event.tool_name or "",
-                    },
-                    turn_id=record.turn_id,
-                )
+                # permission_hook を結んだ構成では broker 側の approval_requested
+                # frame が承認 UI を駆動するため、自動解決を騙す通知は出さない。
+                # hook 非接続の runtime を注入した構成 (slice A 互換) では従来どおり
+                # 自動解決の通知 frame に留める (§12.4)。
+                if not self._hitl_hooked:
+                    self._publish_monitor(
+                        thread,
+                        MonitorEventType.PERMISSION_REQUESTED,
+                        {
+                            "auto_approved": True,
+                            "message": f"tool 実行の承認要求: {event.tool_name}",
+                            "tool_name": event.tool_name or "",
+                        },
+                        turn_id=record.turn_id,
+                    )
             elif event.type is AgentEventType.SESSION_ERROR:
                 state.error_payload = {
                     "code": "provider_session_error",
