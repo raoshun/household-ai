@@ -167,6 +167,69 @@ export interface RuleConflictDto {
   message: string | null;
 }
 
+/* ---------------------------------- rule 管理 API (Phase 3 契約 §3)。 */
+
+/** `GET /api/rules` 一覧 1 item (8 key)。 */
+export interface RuleSummaryDto {
+  ruleId: string;
+  title: string;
+  category: string;
+  status: string;
+  ruleType: string;
+  priority: string;
+  version: number;
+  updatedAt: string | null;
+}
+
+/** `GET /api/rules/search` 1 hit (6 key)。 */
+export interface RuleSearchHitDto {
+  ruleId: string;
+  title: string;
+  category: string;
+  status: string;
+  summary: string | null;
+  version: number;
+}
+
+/** `GET …/versions` 1 item (6 field)。 */
+export interface RuleVersionDto {
+  version: number;
+  summary: string | null;
+  changeReason: string | null;
+  createdBy: string | null;
+  approvedBy: string | null;
+  createdAt: string | null;
+}
+
+/** rule 本文 4 節 (README §4.2)。 */
+export interface RuleBodyDto {
+  basicPolicy: string;
+  applicableConditions: string;
+  exceptionConditions: string;
+  decisionCriteria: string;
+}
+
+/** `GET /api/rules/{id}`・POST/PUT の詳細 = front matter 13 + 本文 + version 一覧。 */
+export interface RuleDetailDto {
+  ruleId: string;
+  title: string;
+  category: string;
+  status: string;
+  version: number;
+  ruleType: string;
+  priority: string;
+  applicableTo: string[];
+  tags: string[];
+  createdBy: string | null;
+  approvedBy: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  currentVersion: number;
+  summary: string | null;
+  body: RuleBodyDto;
+  versions: RuleVersionDto[];
+}
+
 /** §2 `rule_changed` payload (`{rule_id, action, rule}`)。 */
 export interface RuleChangedDto {
   ruleId: string;
