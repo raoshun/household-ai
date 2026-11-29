@@ -28,6 +28,7 @@ from app.config import Settings, load_settings
 from app.services.advisor import HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
 from app.services.agent_tools import AgentRuleContext, build_agent_rule_tools
 from app.services.audit import (
+    AUDIT_ACTORS,
     AuditTrail,
     ConversationLog,
     ConversationTurn,
@@ -1523,13 +1524,26 @@ class ChatService:
         )
         conversation_id = self._sessions.get(record.prompt.session_id)
         if conversation_id is not None and conversation_id in self._threads:
+            # policy-* 等は audit actor 規格に寄せて、元値は detail に残す。
+            actor = (
+                decided_by
+                if decided_by in AUDIT_ACTORS
+                else "policy"
+                if decided_by.startswith("policy")
+                else "system"
+            )
             self._audit.record(
-                "approval_resolved" if approved else "approval_rejected",
-                actor=decided_by,
-                approval_id=approval_id,
-                conversation_id=conversation_id,
-                session_id=record.prompt.session_id,
-                tool_name=record.prompt.tool_name,
+                action="approval_resolved" if approved else "approval_rejected",
+                actor=actor,
+                detail={
+                    "approval_id": approval_id,
+                    "conversation_id": conversation_id,
+                    "decided_by": decided_by,
+                    "session_id": record.prompt.session_id,
+                    "tool_name": record.prompt.tool_name,
+                },
+                kind="approval",
+                target=approval_id,
             )
         return record.to_dict()
 

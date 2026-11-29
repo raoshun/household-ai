@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from app.agent.events import AgentEvent, AgentEventType
+from app.agent.permissions import PermissionPrompt
 from app.agent.provider import ProviderHealth, SessionRequest
 from app.agent.runtime import AgentRuntime
 from app.clock import tokyo_now
@@ -480,3 +481,37 @@ def test_default_runtime_wires_broker_as_permission_hook() -> None:
     assert hook is not None
     assert hook.__self__ is service._broker
     assert hook.__name__ == "request_permission"
+
+
+@pytest.mark.asyncio
+async def test_resolve_approval_writes_audit_entry() -> None:
+    """resolve_approval は AuditTrail.record 契約 (kind/actor/target) で監査する.
+
+    以前は存在しない kwargs で呼び TypeError になっていた回归 (承認 REST が 500)。
+    """
+    service, _ = await _service_with(
+        _permission_events(), session_idle_timeout_seconds=0
+    )
+    thread = await service.create_thread(title="相談")
+    service._sessions["sess-audit"] = thread.thread_id
+    prompt = PermissionPrompt(
+        prompt_id="appr-audit",
+        session_id="sess-audit",
+        tool_name="propose_rule",
+    )
+    pending = asyncio.create_task(
+        service._broker.request_permission(prompt, tool_call_id="call-a")
+    )
+    await asyncio.sleep(0)
+
+    result = await service.resolve_approval("appr-audit", approved=True)
+    outcome = await pending
+    assert result["status"] == "approved"
+    assert outcome.approved is True
+
+    entries = service._audit.entries("approval")
+    assert len(entries) == 1
+    assert entries[0].action == "approval_resolved"
+    assert entries[0].actor == "family"
+    assert entries[0].detail["approval_id"] == "appr-audit"
+    assert entries[0].detail["conversation_id"] == thread.thread_id
