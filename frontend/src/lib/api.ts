@@ -902,6 +902,39 @@ export async function resolvePendingApprovals(
 }
 
 /**
+ * `POST /api/rules/{rule_id}/approve` → pending_approval を ACTIVE へ昇格 (決定 1.11)。
+ * body は `{review_comment?}` のみ (extra 拒否)。
+ */
+export async function approveRule(
+  ruleId: string,
+  reviewComment?: string,
+  signal?: AbortSignal,
+): Promise<RuleDetailDto> {
+  const text = reviewComment?.trim();
+  const data = await requestJson<unknown>(apiPaths.ruleApprove(ruleId), {
+    method: "POST",
+    body: text === undefined || text === "" ? {} : { review_comment: text },
+    signal,
+  });
+  return toRuleDetailDto(data);
+}
+
+/** `POST /api/rules/{rule_id}/reject` → pending_approval を REJECTED にする (本文は保持)。 */
+export async function rejectRule(
+  ruleId: string,
+  reviewComment?: string,
+  signal?: AbortSignal,
+): Promise<RuleDetailDto> {
+  const text = reviewComment?.trim();
+  const data = await requestJson<unknown>(apiPaths.ruleReject(ruleId), {
+    method: "POST",
+    body: text === undefined || text === "" ? {} : { review_comment: text },
+    signal,
+  });
+  return toRuleDetailDto(data);
+}
+
+/**
  * `GET /api/rules` → 一覧 (要約 8 key)。
  * 一覧 endpoint に全文検索 is 無い。q は `searchRules()` を使う。
  */

@@ -126,3 +126,34 @@ export function ruleTypeLabelJa(ruleType: string | null | undefined): string {
   if (!ruleType) return "不明";
   return RULE_TYPE_LABELS_JA[ruleType] ?? ruleType;
 }
+
+/** PermissionOutcome.source / metadata.permission_source 7 値 (UI契約 §5)。 */
+export const PERMISSION_SOURCE_LABELS_JA: Record<string, string> = {
+  "pre-execution-allow-list": "実行前許可リスト",
+  "agent-reflect": "エージェント自省",
+  "rule-precedence": "ルール優先",
+  approved_interactively: "対話承認",
+  auto_executed: "自動実行",
+  "policy-timeout": "ポリシー時間切れ",
+  rejected_interactively: "対話却下",
+};
+
+/** PermissionRecord.decided_by 6 値 (UI契約 §5)。 */
+export const DECIDED_BY_LABELS_JA: Record<string, string> = {
+  family: "家族",
+  policy: "ポリシー",
+  agent: "エージェント",
+  system: "システム",
+  "policy-timeout": "ポリシー時間切れ",
+  "session-closed": "セッション終了",
+};
+
+export function permissionSourceLabelJa(source: string | null | undefined): string {
+  if (!source) return "不明";
+  return PERMISSION_SOURCE_LABELS_JA[source] ?? source;
+}
+
+export function decidedByLabelJa(decidedBy: string | null | undefined): string {
+  if (!decidedBy) return "未解決";
+  return DECIDED_BY_LABELS_JA[decidedBy] ?? decidedBy;
+}
