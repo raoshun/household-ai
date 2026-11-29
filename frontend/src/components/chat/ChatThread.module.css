@@ -1,0 +1,77 @@
+.thread {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.connection::before {
+  content: "●";
+  margin-right: 4px;
+  color: var(--color-success);
+}
+
+.connection[data-status="reconnecting"]::before,
+.connection[data-status="connecting"]::before {
+  color: var(--color-warning);
+}
+
+.connection[data-status="error"]::before,
+.connection[data-status="stalled"]::before {
+  color: var(--color-danger);
+}
+
+.connection[data-status="closed"]::before {
+  color: var(--color-text-muted);
+}
+
+.streamError {
+  color: var(--color-danger);
+}
+
+.interruptButton {
+  margin-left: auto;
+  padding: 2px 10px;
+}
+
+.scrollArea {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.composer {
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: 10px 14px;
+  display: grid;
+  gap: 8px;
+}
+
+.composer textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.composerActions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+}
+
+.sendError {
+  color: var(--color-danger);
+  font-size: 12px;
+}
