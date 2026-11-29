@@ -4,6 +4,9 @@ const LABELS: Record<string, string> = {
   ok: "OK",
   connected: "接続OK",
   pending: "承認待ち",
+  pending_approval: "承認待ち",
+  draft: "下書き",
+  archived: "アーカイブ済み",
   active: "有効",
   approved: "承認済み",
   accepted: "受理",
@@ -64,6 +67,7 @@ const TONES: Record<string, BadgeTone> = {
   resolved: "green",
   policy_approved: "blue",
   pending: "amber",
+  pending_approval: "amber",
   consumed: "amber",
   "awaiting_permission": "amber",
   "awaiting_approval": "amber",
@@ -92,4 +96,33 @@ export function statusLabelJa(status: string | null | undefined): string {
 export function badgeToneForStatus(status: string | null | undefined): BadgeTone {
   if (!status) return "gray";
   return TONES[status] ?? "gray";
+}
+
+/** rule.category 6 値 (README §3)。 */
+export const RULE_CATEGORY_LABELS_JA: Record<string, string> = {
+  parenting: "子育て",
+  education: "教育",
+  health: "健康",
+  lifestyle: "生活",
+  finance: "お金",
+  general: "全般",
+};
+
+/** rule.rule_type 5 値 (README §4.4)。 */
+export const RULE_TYPE_LABELS_JA: Record<string, string> = {
+  strict: "厳格",
+  principle: "原則",
+  preference: "好み",
+  guideline: "指針",
+  exception: "例外",
+};
+
+export function ruleCategoryLabelJa(category: string | null | undefined): string {
+  if (!category) return "不明";
+  return RULE_CATEGORY_LABELS_JA[category] ?? category;
+}
+
+export function ruleTypeLabelJa(ruleType: string | null | undefined): string {
+  if (!ruleType) return "不明";
+  return RULE_TYPE_LABELS_JA[ruleType] ?? ruleType;
 }

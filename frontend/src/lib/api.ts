@@ -24,8 +24,13 @@ import type {
   HealthDto,
   JudgmentDto,
   ProblemDetail,
+  RuleBodyDto,
   RuleConflictDto,
+  RuleDetailDto,
   RuleDto,
+  RuleSearchHitDto,
+  RuleSummaryDto,
+  RuleVersionDto,
   SessionEventRowDto,
   SessionSnapshotDto,
   ThreadId,
@@ -215,26 +220,37 @@ async function toApiError(res: Response): Promise<ApiError> {
 }
 
 export interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   signal?: AbortSignal;
   headers?: Record<string, string>;
 }
 
-/** JSON endpoint 呼び出し。非 2xx は typed error を throw する。 */
+/**
+ * endpoint 呼び出し。非 2xx は typed error を throw する。
+ * body が string の場合は raw text (rule Markdown 等) として送り、
+ * それ以外 JSON に stringify する。
+ */
 export async function requestJson<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const isTextBody = typeof options.body === "string";
   const init: RequestInit = {
     method: options.method ?? "GET",
     signal: options.signal,
     cache: "no-store",
     headers: {
       Accept: "application/json",
-      ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(options.body === undefined
+        ? {}
+        : {
+            "Content-Type": isTextBody
+              ? "text/markdown; charset=utf-8"
+              : "application/json",
+          }),
       ...(options.headers ?? {}),
     },
   };
   if (options.body !== undefined) {
-    init.body = JSON.stringify(options.body);
+    init.body = isTextBody ? (options.body as string) : JSON.stringify(options.body);
   }
   let res: Response;
   try {
@@ -478,6 +494,77 @@ export function toRuleDto(raw: unknown): RuleDto {
   return normalizeRuleDto(asRecord(raw)) ?? { ruleId: "", title: null, text: "", status: null, source: null, version: null, createdAt: null, updatedAt: null, approvedBy: null };
 }
 
+/** `GET /api/rules` item → RuleSummaryDto。 */
+export function toRuleSummaryDto(raw: unknown): RuleSummaryDto {
+  const r = asRecord(raw);
+  return {
+    ruleId: pickStringOr(r, "", "rule_id", "id"),
+    title: pickStringOr(r, "", "title"),
+    category: pickStringOr(r, "", "category"),
+    status: pickStringOr(r, "", "status"),
+    ruleType: pickStringOr(r, "", "rule_type", "ruleType"),
+    priority: pickStringOr(r, "", "priority"),
+    version: pickNumber(r, "current_version", "version") ?? 0,
+    updatedAt: nullableString(r, "updated_at", "updatedAt"),
+  };
+}
+
+/** `GET /api/rules/search` hit → RuleSearchHitDto。 */
+export function toRuleSearchHitDto(raw: unknown): RuleSearchHitDto {
+  const r = asRecord(raw);
+  return {
+    ruleId: pickStringOr(r, "", "rule_id", "id"),
+    title: pickStringOr(r, "", "title"),
+    category: pickStringOr(r, "", "category"),
+    status: pickStringOr(r, "", "status"),
+    summary: nullableString(r, "summary"),
+    version: pickNumber(r, "current_version", "version") ?? 0,
+  };
+}
+
+/** `GET …/versions` item → RuleVersionDto。 */
+export function toRuleVersionDto(raw: unknown): RuleVersionDto {
+  const r = asRecord(raw);
+  return {
+    version: pickNumber(r, "version") ?? 0,
+    summary: nullableString(r, "summary"),
+    changeReason: nullableString(r, "change_reason", "changeReason"),
+    createdBy: nullableString(r, "created_by", "createdBy"),
+    approvedBy: nullableString(r, "approved_by", "approvedBy"),
+    createdAt: nullableString(r, "created_at", "createdAt"),
+  };
+}
+
+/** 詳細 response → RuleDetailDto (front matter 13 + body + versions)。 */
+export function toRuleDetailDto(raw: unknown): RuleDetailDto {
+  const r = asRecord(raw);
+  const body = asRecord(pickValue(r, "body"));
+  return {
+    ruleId: pickStringOr(r, "", "rule_id", "id"),
+    title: pickStringOr(r, "", "title"),
+    category: pickStringOr(r, "", "category"),
+    status: pickStringOr(r, "", "status"),
+    version: pickNumber(r, "version") ?? 0,
+    ruleType: pickStringOr(r, "", "rule_type", "ruleType"),
+    priority: pickStringOr(r, "", "priority"),
+    applicableTo: pickStringArray(r, "applicable_to", "applicableTo"),
+    tags: pickStringArray(r, "tags"),
+    createdBy: nullableString(r, "created_by", "createdBy"),
+    approvedBy: nullableString(r, "approved_by", "approvedBy"),
+    createdAt: nullableString(r, "created_at", "createdAt"),
+    updatedAt: nullableString(r, "updated_at", "updatedAt"),
+    currentVersion: pickNumber(r, "current_version", "currentVersion") ?? 0,
+    summary: nullableString(r, "summary"),
+    body: {
+      basicPolicy: pickStringOr(body, "", "basic_policy", "basicPolicy"),
+      applicableConditions: pickStringOr(body, "", "applicable_conditions", "applicableConditions"),
+      exceptionConditions: pickStringOr(body, "", "exception_conditions", "exceptionConditions"),
+      decisionCriteria: pickStringOr(body, "", "decision_criteria", "decisionCriteria"),
+    },
+    versions: pickArray(r, "versions").map(toRuleVersionDto),
+  };
+}
+
 export function toJudgmentDto(raw: unknown): JudgmentDto {
   return normalizeJudgmentDto(asRecord(raw)) ?? {
     judgmentId: "",
@@ -550,7 +637,9 @@ export const apiPaths = {
   aguiFork: (threadId: ThreadId): string =>
     `/api/agui/sessions/${encodeURIComponent(threadId)}/events/fork`,
   rules: "/api/rules",
+  ruleSearch: "/api/rules/search",
   rule: (ruleId: string): string => `/api/rules/${encodeURIComponent(ruleId)}`,
+  ruleRestore: (ruleId: string): string => `/api/rules/${encodeURIComponent(ruleId)}/restore`,
   ruleApprove: (ruleId: string): string => `/api/rules/${encodeURIComponent(ruleId)}/approve`,
   ruleReject: (ruleId: string): string => `/api/rules/${encodeURIComponent(ruleId)}/reject`,
   ruleVersions: (ruleId: string): string => `/api/rules/${encodeURIComponent(ruleId)}/versions`,
@@ -812,19 +901,19 @@ export async function resolvePendingApprovals(
   return pickArray(rec, "resolved", "approvals", "items").map(toApprovalRecord);
 }
 
-/** `GET /api/rules` (q/tool 絞り込み可)。 */
+/**
+ * `GET /api/rules` → 一覧 (要約 8 key)。
+ * 一覧 endpoint に全文検索 is 無い。q は `searchRules()` を使う。
+ */
 export async function fetchRules(
-  options: { q?: string; tool?: string; includeDisabled?: boolean; signal?: AbortSignal } = {},
-): Promise<RuleDto[]> {
+  options: { status?: string; category?: string; signal?: AbortSignal } = {},
+): Promise<RuleSummaryDto[]> {
   const params = new URLSearchParams();
-  if (options.q) {
-    params.set("q", options.q);
+  if (options.status) {
+    params.set("status", options.status);
   }
-  if (options.tool) {
-    params.set("tool", options.tool);
-  }
-  if (options.includeDisabled) {
-    params.set("include_disabled", "1");
+  if (options.category) {
+    params.set("category", options.category);
   }
   const qs = params.toString();
   const data = await requestJson<unknown>(`${apiPaths.rules}${qs ? `?${qs}` : ""}`, {
@@ -832,28 +921,84 @@ export async function fetchRules(
   });
   const rec = asRecord(data);
   const rows = rec["rules"] === undefined && Array.isArray(data) ? data : pickArray(rec, "rules", "items");
-  return rows.map(toRuleDto);
+  return rows.map(toRuleSummaryDto);
 }
 
-/** `POST /api/rules` → 新規 rule 作成 (自然文 text, 契約 §4 route 9)。 */
-export async function createRule(
-  input: { title?: string; text: string; priority?: number; triggers?: string[]; tools?: string[] },
+/** `GET /api/rules/search?q=` → FTS 検索 (既定 status=active)。 */
+export async function searchRules(
+  options: {
+    q: string;
+    status?: string;
+    category?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  },
+): Promise<RuleSearchHitDto[]> {
+  const params = new URLSearchParams();
+  params.set("q", options.q);
+  if (options.status) {
+    params.set("status", options.status);
+  }
+  if (options.category) {
+    params.set("category", options.category);
+  }
+  if (options.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  const data = await requestJson<unknown>(`${apiPaths.ruleSearch}?${params.toString()}`, {
+    signal: options.signal,
+  });
+  const rec = asRecord(data);
+  const rows = rec["hits"] === undefined && Array.isArray(data) ? data : pickArray(rec, "hits", "results", "items");
+  return rows.map(toRuleSearchHitDto);
+}
+
+/** `GET /api/rules/{id}` → 詳細 (front matter + 現本文 + version 一覧)。 */
+export async function fetchRuleDetail(ruleId: string, signal?: AbortSignal): Promise<RuleDetailDto> {
+  return toRuleDetailDto(await requestJson<unknown>(apiPaths.rule(ruleId), { signal }));
+}
+
+/** `GET /api/rules/{id}/versions` → version 一覧 (新しい順)。 */
+export async function fetchRuleVersions(
+  ruleId: string,
   signal?: AbortSignal,
-): Promise<RuleDto> {
-  const body: Record<string, unknown> = { text: input.text };
-  if (input.title !== undefined) {
-    body.title = input.title;
-  }
-  if (input.priority !== undefined) {
-    body.priority = input.priority;
-  }
-  if (input.triggers !== undefined) {
-    body.triggers = input.triggers;
-  }
-  if (input.tools !== undefined) {
-    body.tools = input.tools;
-  }
-  return toRuleDto(await requestJson<unknown>(apiPaths.rules, { method: "POST", body, signal }));
+): Promise<RuleVersionDto[]> {
+  const data = await requestJson<unknown>(apiPaths.ruleVersions(ruleId), { signal });
+  const rec = asRecord(data);
+  const rows = rec["versions"] === undefined && Array.isArray(data) ? data : pickArray(rec, "versions", "items");
+  return rows.map(toRuleVersionDto);
+}
+
+/** `POST /api/rules` → rule Markdown 全文で新規作成 (201、詳細を返す)。 */
+export async function createRule(text: string, signal?: AbortSignal): Promise<RuleDetailDto> {
+  return toRuleDetailDto(
+    await requestJson<unknown>(apiPaths.rules, { method: "POST", body: text, signal }),
+  );
+}
+
+/** `PUT /api/rules/{id}` → rule Markdown 全文で改訂 (pending_approval 化)。 */
+export async function updateRule(
+  ruleId: string,
+  text: string,
+  signal?: AbortSignal,
+): Promise<RuleDetailDto> {
+  return toRuleDetailDto(
+    await requestJson<unknown>(apiPaths.rule(ruleId), { method: "PUT", body: text, signal }),
+  );
+}
+
+/** `POST /api/rules/{id}/restore?version=` → 過去 version から復元 (即時 active)。 */
+export async function restoreRuleVersion(
+  ruleId: string,
+  version: number,
+  signal?: AbortSignal,
+): Promise<RuleDetailDto> {
+  return toRuleDetailDto(
+    await requestJson<unknown>(
+      `${apiPaths.ruleRestore(ruleId)}?version=${version}`,
+      { method: "POST", signal },
+    ),
+  );
 }
 
 /** `GET /api/rules/conflicts?text=` → 競合診断 (rules hub)。 */

@@ -1,0 +1,243 @@
+.screen {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.25rem clamp(1rem, 4vw, 2.5rem) 3rem;
+  max-width: 64rem;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.headerActions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.searchForm {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.listItem {
+  border: 1px solid var(--g-border-color, #d0d0d0);
+  border-radius: 6px;
+  background: var(--g-surface-color, #fff);
+}
+
+.ruleLink {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem 1rem;
+  text-decoration: none;
+  color: inherit;
+}
+
+.ruleLink:hover {
+  background: var(--g-hover-color, rgba(0, 0, 0, 0.04));
+}
+
+.ruleTitle {
+  font-weight: 600;
+}
+
+.ruleMeta {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  color: var(--g-text-color-muted, #555);
+}
+
+.ruleSummary {
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+}
+
+.empty {
+  color: var(--g-text-color-muted, #666);
+  padding: 0.75rem;
+  list-style: none;
+}
+
+.metaGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0;
+}
+
+.metaGrid dt {
+  font-size: 0.75rem;
+  color: var(--g-text-color-muted, #666);
+}
+
+.metaGrid dd {
+  margin: 0;
+}
+
+.bodySections {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.section {
+  border: 1px solid var(--g-border-color, #d0d0d0);
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+  background: var(--g-surface-color, #fff);
+}
+
+.section h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+}
+
+.sectionHeading {
+  font-size: 1.05rem;
+  margin: 0.5rem 0 0.4rem;
+}
+
+.sectionText {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.versionTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.versionTable th,
+.versionTable td {
+  border-bottom: 1px solid var(--g-border-color, #ddd);
+  padding: 0.4rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.note {
+  font-size: 0.8rem;
+  color: var(--g-text-color-muted, #666);
+}
+
+.editorForm {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.75rem 1rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.fieldWide {
+  grid-column: 1 / -1;
+}
+
+.field textarea {
+  font: inherit;
+  padding: 0.4rem;
+}
+
+.field select {
+  font: inherit;
+  padding: 0.35rem;
+}
+
+.field label {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.fieldError {
+  color: var(--g-danger-color, #b3261e);
+  font-size: 0.8rem;
+}
+
+.actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.diffSection {
+  margin-top: 1rem;
+}
+
+.diffColumns {
+  border: 1px solid var(--g-border-color, #d0d0d0);
+  border-radius: 6px;
+  overflow: auto;
+  background: var(--g-surface-color, #fff);
+}
+
+.diffList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-family: monospace;
+  font-size: 0.8rem;
+}
+
+.diffList li {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.diffBefore,
+.diffAfter {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 0 0.5rem;
+  min-height: 1.25em;
+}
+
+.diff_removed .diffBefore,
+.diff_added .diffAfter {
+  font-weight: 600;
+}
+
+.diff_removed .diffBefore {
+  background: rgba(179, 38, 30, 0.12);
+}
+
+.diff_added .diffAfter {
+  background: rgba(20, 120, 60, 0.14);
+}
+
+.markdownPreview {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+}
