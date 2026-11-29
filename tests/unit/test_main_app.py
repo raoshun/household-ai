@@ -42,6 +42,20 @@ PHASE1_ROUTES: set[tuple[str, str]] = {
     ("POST", "/api/approvals/{rule_id}/reject"),
 }
 
+#: Phase 3 chat API = 契約 §4 の Chat / session 10 endpoint (method, path)。
+CHAT_ROUTES: set[tuple[str, str]] = {
+    ("POST", "/api/chat/sessions"),
+    ("GET", "/api/chat/sessions"),
+    ("GET", "/api/chat/sessions/{thread_id}"),
+    ("DELETE", "/api/chat/sessions/{thread_id}"),
+    ("POST", "/api/chat/sessions/{thread_id}/fork"),
+    ("PATCH", "/api/chat/sessions/{thread_id}"),
+    ("POST", "/api/chat/sessions/{thread_id}/interrupt"),
+    ("GET", "/api/chat/sessions/{thread_id}/frames"),
+    ("GET", "/api/chat/sessions/{thread_id}/context-usage"),
+    ("POST", "/api/chat/sessions/{thread_id}/turns"),
+}
+
 
 def endpoint_surface(app: FastAPI) -> set[tuple[str, str]]:
     """app が 公開 する (method, path) 集合。docs・openapi route を 除く 実体。"""
@@ -125,12 +139,15 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 # ---------------------------------------------------------------------------
 
 
-def test_phase1_endpoint_set_is_exactly_eleven(tmp_path: Path) -> None:
-    """Phase 1 endpoint = 11。hub・history 由来 の route が 無 い 事 を 固定 する。"""
+def test_endpoint_surface_is_phase1_plus_chat(tmp_path: Path) -> None:
+    """mount 面 = Phase 1 11 endpoint + 契約 §4 chat 10 endpoint。hub・history 由来
+    の route が 無 い 事 を 固定 する。"""
 
     # GET /api/health (liveness) は openapi schema に 出さ ない ため ここ に は 現れ
     # ない (test_health_is_public_liveness で 別途 検証)。
-    assert endpoint_surface(create_app(settings_for(tmp_path))) == PHASE1_ROUTES
+    assert endpoint_surface(create_app(settings_for(tmp_path))) == (
+        PHASE1_ROUTES | CHAT_ROUTES
+    )
 
 
 @pytest.mark.parametrize(
