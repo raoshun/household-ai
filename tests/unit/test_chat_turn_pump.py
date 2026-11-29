@@ -515,3 +515,72 @@ async def test_resolve_approval_writes_audit_entry() -> None:
     assert entries[0].actor == "family"
     assert entries[0].detail["approval_id"] == "appr-audit"
     assert entries[0].detail["conversation_id"] == thread.thread_id
+
+
+@pytest.mark.asyncio
+async def test_approval_frames_bridge_to_thread_series() -> None:
+    """broker の承認 frame がスレッド series にも届く (AG-UI は hub を読まない).
+
+    ApprovalBroadcaster は MonitorHub 専用配信なので、ChatService が
+    listener を bridging しないと UI の承認カードが出ない。resolve 側も
+    同様に approval_resolved が series へ流れること。
+    """
+    service, _ = await _service_with(
+        _permission_events(), session_idle_timeout_seconds=0
+    )
+    await service.start()
+    try:
+        thread = await service.create_thread(title="相談")
+        service._sessions["sess-bridge"] = thread.thread_id
+        prompt = PermissionPrompt(
+            prompt_id="appr-bridge",
+            session_id="sess-bridge",
+            tool_name="propose_rule",
+            tool_call_id="call-1",
+        )
+        pending = asyncio.create_task(
+            service._broker.request_permission(prompt, tool_call_id="call-1")
+        )
+        await asyncio.sleep(0)
+
+        requested = [
+            frame_item
+            for frame_item in service.frames(thread.thread_id)
+            if frame_item["event_type"] == "approval_requested"
+        ]
+        assert len(requested) == 1
+        assert requested[0]["payload"]["approval"]["approval_id"] == "appr-bridge"
+        assert requested[0]["payload"]["approval"]["tool_call_id"] == "call-1"
+
+        await service.resolve_approval("appr-bridge", approved=True)
+        await pending
+        resolved = [
+            frame_item
+            for frame_item in service.frames(thread.thread_id)
+            if frame_item["event_type"] == "approval_resolved"
+        ]
+        assert resolved
+        assert resolved[0]["payload"]["action"] == "family"
+        assert resolved[0]["payload"]["approval"]["status"] == "approved"
+
+        # session 未対応 (他 thread の承認) は別 thread series を汚さない
+        orphan = PermissionPrompt(
+            prompt_id="appr-orphan",
+            session_id="sess-nowhere",
+            tool_name="propose_rule",
+        )
+        orphan_task = asyncio.create_task(
+            service._broker.request_permission(orphan, tool_call_id="call-2")
+        )
+        await asyncio.sleep(0)
+        leaked = [
+            frame_item
+            for frame_item in service.frames(thread.thread_id)
+            if frame_item["event_type"].startswith("approval_")
+            and frame_item["payload"]["approval"]["approval_id"] == "appr-orphan"
+        ]
+        assert leaked == []
+        await service.resolve_approval("appr-orphan", approved=False)
+        await orphan_task
+    finally:
+        await service.stop()

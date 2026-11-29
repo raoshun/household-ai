@@ -22,7 +22,7 @@ from typing import Any
 
 from app.agent import AgentRuntime, CopilotAgentProvider
 from app.agent.events import AgentEvent, AgentEventType
-from app.agent.permissions import PermissionBroker
+from app.agent.permissions import PermissionBroker, PermissionRecord
 from app.clock import tokyo_iso, tokyo_now
 from app.config import Settings, load_settings
 from app.services.advisor import HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
@@ -289,9 +289,12 @@ class ChatService:
             return
         if self._owns_runtime:
             await self._runtime.start()
+        # 承認 frame は MonitorHub だけでなくスレッド series にも流す。
+        # AG-UI のスレッド購読は hub を参照しないため、ここへ bridging
+        # しないと UI に承認カードが届かない。
         self._broker.set_listeners(
-            on_publish=self._approvals.on_publish,
-            on_resolve=self._approvals.on_resolve,
+            on_publish=self._on_approval_publish,
+            on_resolve=self._on_approval_resolve,
         )
         self._started = True
         if self._settings.session_idle_timeout_seconds > 0:
@@ -487,6 +490,47 @@ class ChatService:
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(dict(frame_dict))
         return frame_dict
+
+    def _on_approval_publish(self, record: PermissionRecord) -> None:
+        self._approvals.on_publish(record)
+        self._bridge_approval_frame(MonitorEventType.APPROVAL_REQUESTED, record)
+
+    def _on_approval_resolve(
+        self,
+        record: PermissionRecord,
+        *,
+        resolved_by: str,
+    ) -> None:
+        self._approvals.on_resolve(record, resolved_by=resolved_by)
+        self._bridge_approval_frame(
+            MonitorEventType.APPROVAL_RESOLVED,
+            record,
+            action=resolved_by,
+        )
+
+    def _bridge_approval_frame(
+        self,
+        event_type: MonitorEventType,
+        record: PermissionRecord,
+        *,
+        action: str | None = None,
+    ) -> None:
+        """承認 frame を対応スレッドの series にも配信する.
+
+        ApprovalBroadcaster は MonitorHub 専用なので AG-UI のスレッド購読へ
+        届かない. payload は broadcaster と同一 shape (nested approval) で
+        reducer の recordApproval が読む form に揃える.
+        """
+        thread_id = self._sessions.get(record.prompt.session_id)
+        if thread_id is None:
+            return
+        thread = self._threads.get(thread_id)
+        if thread is None:
+            return
+        payload: dict[str, Any] = {"approval": record.to_dict()}
+        if action is not None:
+            payload["action"] = action
+        self._publish_monitor(thread, event_type, payload)
 
     def _next_frame_seq(self, thread_id: str) -> int:
         seq = self._seq.get(thread_id, 0) + 1
