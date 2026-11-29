@@ -74,21 +74,28 @@ async def create_session(
 
 @router.get("/api/chat/sessions")
 async def list_sessions(service: ChatServiceDep) -> dict[str, Any]:
+    pending_by_thread = {
+        thread.thread_id: service.pending_approvals(thread_id=thread.thread_id)
+        for thread in service.threads()
+    }
     sessions = [
         {
             "closed_at": thread.closed_at,
             "created_at": thread.created_at,
             "model": thread.model,
-            "pending_approval_count": len(
-                service.pending_approvals(thread_id=thread.thread_id)
-            ),
+            "pending_approval_count": len(pending_by_thread[thread.thread_id]),
             "thread_id": thread.thread_id,
             "title": thread.title,
             "turn_count": service.turn_count(thread.thread_id),
         }
         for thread in service.threads()
     ]
-    return {"sessions": sessions}
+    return {
+        "sessions": sessions,
+        "pending_approvals": {
+            thread_id: len(pending) for thread_id, pending in pending_by_thread.items()
+        },
+    }
 
 
 @router.get("/api/chat/sessions/{thread_id}")
