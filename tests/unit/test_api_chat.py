@@ -161,6 +161,16 @@ def test_list_sessions_includes_counts(client: TestClient) -> None:
     assert session["pending_approval_count"] == 0
 
 
+def test_list_sessions_includes_pending_approvals_map(client: TestClient) -> None:
+    """決定 3.5: thread_id → pending 数 のマップを一括で併記する。"""
+    thread_id = create_session(client)
+    resp = client.get("/api/chat/sessions", headers=auth_header())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["pending_approvals"] == {thread_id: 0}
+    assert body["sessions"][0]["pending_approval_count"] == 0
+
+
 def test_snapshot_augments_contract_keys(client: TestClient) -> None:
     thread_id = create_session(client)
     post = client.post(
