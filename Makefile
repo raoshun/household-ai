@@ -16,9 +16,11 @@ PROOF_TOOLS ?= custom
 .PHONY: prove-manifest-version-tamper prove-manifest-digest-tamper
 .PHONY: compose-claims-stage prove-compose-claims prove-compose-claims-tamper gate-compose-claims
 .PHONY: prove-live-proof-claims gate-live-proof-claims
+.PHONY: ui-up ui-down ui-frontend
 
 help: ## 使い方の一覧
 	@printf '%s\n' "make build | build-offline | up | down | logs | gate | proof | probe | lint | test | fmt"
+	@printf '%s\n' "make ui-up | ui-down | ui-frontend (Phase 3 ブラウザ stack)"
 	@printf '%s\n' "make verify-pinned | runtime-mirror | runtime-serve (network 制限環境向け)"
 	@printf '%s\n' "make prove-offline | prove-offline-negative | prove-offline-runtime (§15 network 遮断 proof)"
 	@printf '%s\n' "make prove-manifest-version-tamper | prove-manifest-digest-tamper | prove-negative-gates (integrity negative gate)"
@@ -193,3 +195,21 @@ prove-manifest-digest-tamper: ## manifest の runtime digest 改ざんが stagin
 
 prove-negative-gates: ## 5 本の negative gate を順に実行し docs/evidence へ保存
 	@bash tests/proofs/collect_negative_gates.sh $(GATE_TMP) $(GATE_LOG)
+
+# --- Phase 3 ブラウザ stack (Issue #19) ------------------------------------------------------
+# compose の profiles: ui で gate / proof と分離する。API は image 内 (loopback 8000 のみ
+# publish)、frontend は image に含めず host の node_modules で起動する (§6.4 踏襲)。
+# 認証 credentials は repo 直下の .env に使い捨ての API_USERS_JSON として置く (gitignore 済み)。
+# Basic 認証は browser 側で入力する (frontend の /api/* fetch に 401 challenge が届く)。
+ui-up: ## UI ブリッジ API を起動 (compose profiles: ui、127.0.0.1:8000 のみ)
+	$(COMPOSE) --profile ui up -d api
+	@echo "API: http://127.0.0.1:8000 (health: GET /api/health)"
+
+ui-down: ## ブラウザ stack の container を停止 (volume は保持)
+	$(COMPOSE) --profile ui down
+
+# BACKEND_ORIGIN は frontend/next.config.ts の rewrite 先 env。既定で http://127.0.0.1:8000
+# なので `make ui-up` のあと素の `make ui-frontend` で結線される。
+ui-frontend: ## frontend dev server を host で起動 (127.0.0.1:3000、要:先に ui-up)
+	@test -d frontend/node_modules || (cd frontend && npm ci --no-audit --no-fund)
+	cd frontend && npm run dev
