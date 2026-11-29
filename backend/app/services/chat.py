@@ -17,20 +17,27 @@ import logging
 from collections import deque
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from app.agent import AgentRuntime
-from app.agent.events import AgentEventType
+from app.agent.events import AgentEvent, AgentEventType
 from app.agent.permissions import PermissionBroker
-from app.clock import tokyo_iso
+from app.clock import tokyo_iso, tokyo_now
 from app.config import Settings, load_settings
 from app.services.advisor import HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
 from app.services.agent_tools import AgentRuleContext, build_agent_rule_tools
-from app.services.audit import AuditTrail, ConversationLog, JudgmentStore
+from app.services.audit import (
+    AuditTrail,
+    ConversationLog,
+    ConversationTurn,
+    JudgmentStore,
+)
 from app.services.exceptions import (
     ChatServiceError,
     ConcurrencyLimitError,
     ForkNotFoundError,
+    InvalidRequestError,
     ThreadClosedError,
     TurnInProgressError,
     UnknownApprovalError,
@@ -127,6 +134,17 @@ class TurnSubscription:
     next_seq: int
     queue_limit: int
     thread_id: str
+
+
+@dataclass(slots=True)
+class _PumpState:
+    """``_pump_turn`` が stream 消費中に accumulate する可変状態 (§7.1)."""
+
+    full_text: str = ""
+    usage: dict[str, Any] | None = None
+    stop_reason: str = "end_turn"
+    error_payload: dict[str, Any] | None = None
+    tool_seq: int = 0
 
 
 @dataclass(slots=True)
@@ -237,6 +255,8 @@ class ChatService:
         self._turn_seq: dict[str, int] = {}
         self._tool_ctx: dict[str, RuleToolContext | AgentRuleContext] = {}
         self._last_usage: dict[str, dict[str, Any]] = {}
+        # thread 最後の session activity (reaper の idle 判定用, §7.3)
+        self._session_activity: dict[str, str] = {}
         self._monitor_heartbeat = (
             self._settings.monitor_heartbeat_seconds
             if monitor_heartbeat_seconds is None
@@ -281,6 +301,63 @@ class ChatService:
             with contextlib.suppress(Exception):
                 await self._runtime.stop()
         self._started = False
+
+    async def _reap_idle_sessions(self) -> None:
+        """session_idle_timeout_seconds 超过の idle thread の provider session を閉じる.
+
+        contract §7.3: 閉じるのは provider session だけで thread / frame / message
+        履歴はそのまま残り、次の turn で session は lazily に開き直される。1 件の
+        close 失敗で reaper を死なせない (§10.3 session_reaped 通知は best effort)。
+        """
+        timeout = self._settings.session_idle_timeout_seconds
+        interval = max(min(timeout / 2.0, 60.0), 1.0)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await self._reap_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # reaper は常時回し続ける
+                logger.warning("idle session reap に失敗しまた", exc_info=True)
+
+    async def _reap_once(self, *, now: datetime | None = None) -> list[str]:
+        """idle 超过の session を 1 度 sweep し、reaped thread_id を返す (テスト用)."""
+        timeout = self._settings.session_idle_timeout_seconds
+        if timeout <= 0:
+            return []
+        moment = now if now is not None else tokyo_now()
+        reaped: list[str] = []
+        for thread_id, thread in list(self._threads.items()):
+            if thread.closed or thread.session_id is None:
+                continue
+            if thread_id in self._active_turns:
+                continue
+            last = self._session_activity.get(thread_id)
+            if last is None:
+                continue
+            elapsed = (moment - datetime.fromisoformat(last)).total_seconds()
+            if elapsed < timeout:
+                continue
+            session_id = thread.session_id
+            self._hub.set_current_turn(session_id=session_id, turn_id=None)
+            self._broker.mark_stale(session_id)
+            with contextlib.suppress(Exception):
+                await self._runtime.close_session(session_id)
+            self._sessions.pop(session_id, None)
+            self._tool_ctx.pop(session_id, None)
+            self._hub.unbind_session(session_id=session_id)
+            thread.session_id = None
+            self._publish_monitor(
+                thread,
+                MonitorEventType.SESSION_REAPED,
+                {
+                    "conversation_id": thread_id,
+                    "session_id": session_id,
+                    "reason": "idle_timeout",
+                },
+            )
+            reaped.append(thread_id)
+        return reaped
 
     # -------------------------------------------------------------------- frames
 
@@ -378,6 +455,10 @@ class ChatService:
             thread_id=thread.thread_id,
             turn_id=resolved_turn,
         )
+        tool_call_id = body.get("tool_call_id")
+        if isinstance(tool_call_id, str) and tool_call_id:
+            # UI / tool_calls_by_turn は frame を直読みするため payload を足す.
+            frame_dict["tool_call_id"] = tool_call_id
         self._frame_history(thread.thread_id).append(frame_dict)
         if frame_dict["event_type"] in TERMINAL_FRAME_EVENTS:
             self._finalize_turn_judgment(thread, frame_dict)
@@ -609,6 +690,7 @@ class ChatService:
         )
         tool_ctx.bind_session(handle.session_id)
         self._tool_ctx[handle.session_id] = tool_ctx
+        self._session_activity[conversation_id] = tokyo_iso()
         return handle.session_id
 
     # ------------------------------------------------------------------ threads
@@ -727,6 +809,25 @@ class ChatService:
     def thread(self, thread_id: str) -> Thread:
         return self._require_thread(thread_id)
 
+    def turn_count(self, thread_id: str) -> int:
+        return len(self._turns.get(thread_id, ()))
+
+    async def health(self, thread_id: str | None = None) -> dict[str, Any]:
+        """runtime の起動状態 (+ 必要なら thread に紐づく実行中 turn 情報)."""
+        agent = await self._runtime.health_check()
+        health: dict[str, Any] = {
+            "detail": agent.detail,
+            "model": agent.model,
+            "provider": agent.provider,
+            "ready": agent.ready,
+            "sessions": agent.sessions,
+        }
+        if thread_id is not None:
+            thread = self._require_thread(thread_id)
+            health["running_turn_id"] = self._active_turns.get(thread_id)
+            health["session_id"] = thread.session_id
+        return health
+
     def snapshot(self, thread_id: str) -> dict[str, Any]:
         thread = self._require_thread(thread_id)
         frames = self.frames(thread_id)
@@ -784,6 +885,432 @@ class ChatService:
         thread = self._require_thread(thread_id)
         self._require_turn_capacity(thread)
         return await self._start_turn(thread, text, turn_id=turn_id)
+
+    async def _start_turn(
+        self,
+        thread: Thread,
+        text: str,
+        *,
+        turn_id: str | None = None,
+    ) -> dict[str, Any]:
+        """ConversationLog で turn を採番し background pump を起動する (§7.1).
+
+        queued → started の ledger 更新と AGENT_RUN_STARTED frame の起跑までを
+        行い、runtime stream の消費と terminal frame は ``_pump_turn`` task が
+        担う。busy / 上限 / closed / turn_id 衝突は契約通りの exception で断る。
+        """
+        if thread.closed:
+            msg = f"closed thread では turn を開始できません: {thread.thread_id}"
+            raise ThreadClosedError(msg, thread_id=thread.thread_id)
+        if not text.strip():
+            msg = "text は必須です (空は受け付けません)"
+            raise InvalidRequestError(msg)
+        self._require_turn_capacity(thread)
+
+        session_id = thread.session_id
+        if session_id is None:
+            session_id = await self._open_session(thread.thread_id, model=thread.model)
+            thread.session_id = session_id
+
+        ledger_turn = self._logs.queue_turn(
+            conversation_id=thread.thread_id,
+            user_text=text,
+            turn_id=turn_id,
+            session_id=session_id,
+        )
+        ledger_turn = self._logs.mark_started(ledger_turn.turn_id)
+
+        record = _TurnRecord(
+            conversation_id=thread.thread_id,
+            session_id=session_id,
+            text="",
+            turn_id=ledger_turn.turn_id,
+        )
+        self._turns.setdefault(thread.thread_id, []).append(record)
+        self._turn_by_id[record.turn_id] = record
+        self._append_message(
+            thread.thread_id,
+            {
+                "role": "user",
+                "source": "chat",
+                "text": text,
+                "turn_id": record.turn_id,
+            },
+        )
+        tool_ctx = self._tool_ctx.get(session_id)
+        if isinstance(tool_ctx, AgentRuleContext):
+            # 判断ログ (§11.6) を turn_id key で terminal frame から引けるように結ぶ.
+            tool_ctx.turn_key = record.turn_id
+
+        self._active_turns[thread.thread_id] = record.turn_id
+        self._session_activity[thread.thread_id] = tokyo_iso()
+        self._hub.set_current_turn(session_id=session_id, turn_id=record.turn_id)
+        started = self._publish_monitor(
+            thread,
+            MonitorEventType.AGENT_RUN_STARTED,
+            {"text": text},
+            turn_id=record.turn_id,
+        )
+        # _active_turns 登録後に task を起動し、finally の掃除と競合させない.
+        self._active_pumps[thread.thread_id] = asyncio.create_task(
+            self._pump_turn(thread, record, user_text=text),
+            name=f"turn-pump:{thread.thread_id}:{record.turn_id}",
+        )
+        return started
+
+    async def _pump_turn(
+        self, thread: Thread, record: _TurnRecord, *, user_text: str
+    ) -> None:
+        """runtime stream を消費して frame を fan-out し ledger を閉じる (§7.1).
+
+        assistant delta / tool call / permission / error を monitor frame へ写し、
+        terminal では MESSAGE_COMPLETE → ERROR → RUN_FINISHED の順で publishes する。
+        cancel_turn からの task.cancel() では ledger を interrupted 化して抜ける
+        (RUN_CANCELLED frame 自体は cancel_turn 側が払う)。
+        """
+        thread_id = record.conversation_id
+        turn_id = record.turn_id
+        session_id = record.session_id or ""
+        state = _PumpState()
+        timed_out = False
+        try:
+            try:
+                async with asyncio.timeout(self._settings.turn_timeout_seconds):
+                    await self._consume_stream(
+                        thread,
+                        record,
+                        state,
+                        session_id=session_id,
+                        user_text=user_text,
+                    )
+            except TimeoutError:
+                timed_out = True
+                state.stop_reason = "turn_timeout"
+                state.error_payload = {
+                    "code": "turn_timeout",
+                    "error_type": "turn_timeout",
+                    "message": (
+                        f"turn が {self._settings.turn_timeout_seconds}s を超過し"
+                        "たため中断しました"
+                    ),
+                    "recoverable": False,
+                }
+                with contextlib.suppress(Exception):
+                    await self._runtime.interrupt_session(session_id)
+        except asyncio.CancelledError:
+            # cancel_turn / stop() 由来。ledger を interrupted にして抜ける。
+            ledger = self._logs.get_turn(turn_id)
+            if ledger is not None and ledger.status not in {
+                "completed",
+                "interrupted",
+                "failed",
+            }:
+                with contextlib.suppress(Exception):
+                    self._logs.interrupt_turn(turn_id)
+            raise
+        finally:
+            if self._active_turns.get(thread_id) == turn_id:
+                self._active_turns.pop(thread_id, None)
+            if self._active_pumps.get(thread_id) is asyncio.current_task():
+                self._active_pumps.pop(thread_id, None)
+            self._hub.set_current_turn(session_id=session_id, turn_id=None)
+            self._session_activity[thread_id] = tokyo_iso()
+
+        self._finish_turn(thread, record, state, timed_out=timed_out)
+
+    async def _consume_stream(
+        self,
+        thread: Thread,
+        record: _TurnRecord,
+        state: _PumpState,
+        *,
+        session_id: str,
+        user_text: str,
+    ) -> None:
+        """runtime stream の event を monitor frame へ写す (terminal で return)."""
+        async for event in self._runtime.stream_message(session_id, user_text):
+            self._capture_usage(state, event)
+            if event.type in (
+                AgentEventType.DELTA,
+                AgentEventType.REASONING,
+                AgentEventType.ASSISTANT_MESSAGE,
+            ):
+                self._apply_text_event(thread, record, state, event)
+            elif event.type in (
+                AgentEventType.TOOL_CALL,
+                AgentEventType.TOOL_RESULT,
+            ):
+                self._apply_tool_event(thread, record, state, event)
+            elif event.type is AgentEventType.PERMISSION_REQUEST:
+                # provider に permission_hook を結んでいない slice A では自動解決
+                # のため approval 登録なしの通知 frame に留める (§12.4).
+                self._publish_monitor(
+                    thread,
+                    MonitorEventType.PERMISSION_REQUESTED,
+                    {
+                        "auto_approved": True,
+                        "message": f"tool 実行の承認要求: {event.tool_name}",
+                        "tool_name": event.tool_name or "",
+                    },
+                    turn_id=record.turn_id,
+                )
+            elif event.type is AgentEventType.SESSION_ERROR:
+                state.error_payload = {
+                    "code": "provider_session_error",
+                    "error_type": event.error_type or "runtime_error",
+                    "message": (
+                        event.error_message
+                        or "provider session で error が発生しました"
+                    ),
+                    "recoverable": False,
+                }
+                state.stop_reason = "send_failed"
+                return
+            elif event.type is AgentEventType.SESSION_IDLE:
+                return
+
+    @staticmethod
+    def _capture_usage(state: _PumpState, event: AgentEvent) -> None:
+        """最初に届いた raw.usage を 1 回だけ保持する (§9.4 context 表示用)."""
+        if state.usage is not None:
+            return
+        raw = event.raw if isinstance(event.raw, Mapping) else {}
+        if isinstance(raw.get("usage"), Mapping):
+            state.usage = dict(raw["usage"])
+
+    def _apply_text_event(
+        self,
+        thread: Thread,
+        record: _TurnRecord,
+        state: _PumpState,
+        event: AgentEvent,
+    ) -> None:
+        """DELTA / REASONING / ASSISTANT_MESSAGE を delta frame へ写す."""
+        turn_id = record.turn_id
+        if event.type is AgentEventType.DELTA:
+            if event.text:
+                state.full_text += event.text
+                self._logs.append_assistant_text(turn_id, event.text)
+                self._publish_monitor(
+                    thread,
+                    MonitorEventType.ASSISTANT_TEXT_DELTA,
+                    {"delta": event.text},
+                    turn_id=turn_id,
+                )
+        elif event.type is AgentEventType.REASONING:
+            if event.text:
+                self._publish_monitor(
+                    thread,
+                    MonitorEventType.THINKING_DELTA,
+                    {"delta": event.text},
+                    turn_id=turn_id,
+                )
+        else:  # ASSISTANT_MESSAGE
+            pending = self._assistant_tail(state.full_text, event.text)
+            if pending is not None:
+                state.full_text = event.text or ""
+                if pending:
+                    self._logs.append_assistant_text(turn_id, pending)
+                    self._publish_monitor(
+                        thread,
+                        MonitorEventType.ASSISTANT_TEXT_DELTA,
+                        {"delta": pending},
+                        turn_id=turn_id,
+                    )
+
+    def _apply_tool_event(
+        self,
+        thread: Thread,
+        record: _TurnRecord,
+        state: _PumpState,
+        event: AgentEvent,
+    ) -> None:
+        """TOOL_CALL / TOOL_RESULT を tool frame へ写す."""
+        turn_id = record.turn_id
+        if event.type is AgentEventType.TOOL_CALL:
+            state.tool_seq += 1
+            entry = self._track_tool_call(
+                record, event, turn_id=turn_id, tool_seq=state.tool_seq
+            )
+            self._publish_monitor(
+                thread,
+                MonitorEventType.TOOL_CALL_STARTED,
+                {
+                    "arguments": entry["arguments"],
+                    "status": "started",
+                    "tool_call_id": str(entry["tool_call_id"]),
+                    "tool_name": str(entry["tool_name"]),
+                },
+                turn_id=turn_id,
+            )
+        else:
+            entry = self._finish_tool_call(record, event)
+            self._publish_monitor(
+                thread,
+                MonitorEventType.TOOL_CALL_COMPLETE,
+                {
+                    "result": event.raw.get("result")
+                    if isinstance(event.raw, Mapping)
+                    else None,
+                    "status": "complete",
+                    "tool_call_id": str(entry["tool_call_id"]),
+                    "tool_name": str(entry["tool_name"]),
+                },
+                turn_id=turn_id,
+            )
+
+    def _finish_turn(
+        self,
+        thread: Thread,
+        record: _TurnRecord,
+        state: _PumpState,
+        *,
+        timed_out: bool,
+    ) -> None:
+        """ledger を terminal 化し MESSAGE_COMPLETE / ERROR / RUN_FINISHED を払う.
+
+        pump が CancelledError で抜けた後は到達しない (raise 済み)。ledger が
+        既に terminal (cancel 済 / 二重完了) の場合も何もしない。
+        """
+        thread_id = record.conversation_id
+        turn_id = record.turn_id
+        session_id = record.session_id or ""
+        ledger = self._logs.get_turn(turn_id)
+        if ledger is None or ledger.status not in {"queued", "started"}:
+            return
+
+        record.text = state.full_text
+        record.stop_reason = state.stop_reason
+        record.error = (
+            state.error_payload.get("message") if state.error_payload else None
+        )
+        record.usage = state.usage
+        record.completed_at = tokyo_iso()
+        message_id = self._record_assistant_message(thread_id, record, ledger)
+
+        self._logs.complete_turn(
+            turn_id,
+            stop_reason=state.stop_reason,
+            error=state.error_payload,
+            usage=state.usage,
+        )
+
+        if message_id is not None:
+            self._publish_monitor(
+                thread,
+                MonitorEventType.MESSAGE_COMPLETE,
+                {"message_id": message_id, "text": state.full_text},
+                turn_id=turn_id,
+            )
+        if state.error_payload is not None:
+            self._publish_monitor(
+                thread,
+                MonitorEventType.ERROR,
+                dict(state.error_payload),
+                turn_id=turn_id,
+            )
+        finished_payload: dict[str, Any] = {
+            "message_id": message_id,
+            "session_id": session_id,
+            "stop_reason": state.stop_reason,
+            "timed_out": timed_out,
+        }
+        if state.usage is not None:
+            finished_payload["usage"] = state.usage
+            self._last_usage[thread_id] = state.usage
+        self._publish_monitor(
+            thread,
+            MonitorEventType.RUN_FINISHED,
+            finished_payload,
+            turn_id=turn_id,
+        )
+
+    def _record_assistant_message(
+        self, thread_id: str, record: _TurnRecord, ledger: ConversationTurn
+    ) -> str | None:
+        """assistant 発話を message log に足して message_id を返す (空 text は None)."""
+        if not record.text:
+            return None
+        entry = self._append_message(
+            thread_id,
+            {
+                "role": "assistant",
+                "source": "chat",
+                "text": record.text,
+                "turn_id": record.turn_id,
+            },
+        )
+        message_id = f"{thread_id}:m{entry['seq']}"
+        ledger.message_id = message_id
+        if ledger.tool_calls:
+            record_tool_ids = {
+                str(item.get("tool_call_id")) for item in record.tool_calls
+            }
+            ledger.tool_call_refs = [
+                ref for ref in ledger.tool_call_refs if ref in record_tool_ids
+            ] or ledger.tool_call_refs
+        return message_id
+
+    @staticmethod
+    def _assistant_tail(accumulated: str, whole: str | None) -> str | None:
+        """ASSISTANT_MESSAGE が delta 済みの先頭続きなら差分、同一なら None を返す."""
+        if whole is None or whole == accumulated:
+            return None
+        if whole.startswith(accumulated):
+            return whole[len(accumulated) :]
+        return whole
+
+    def _track_tool_call(
+        self,
+        record: _TurnRecord,
+        event: AgentEvent,
+        *,
+        turn_id: str,
+        tool_seq: int,
+    ) -> dict[str, Any]:
+        """TOOL_CALL を turn record と ConversationLog の ledger へ登録する."""
+        raw = event.raw if isinstance(event.raw, Mapping) else {}
+        tool_call_id = str(raw.get("tool_call_id") or f"{turn_id}:tool{tool_seq}")
+        entry: dict[str, Any] = {
+            "tool_call_id": tool_call_id,
+            "tool_name": event.tool_name or "",
+            "arguments": event.tool_arguments,
+            "status": "started",
+        }
+        record.tool_calls.append(entry)
+        record.tool_calls_by_id[tool_call_id] = entry
+        ledger = self._logs.get_turn(turn_id)
+        if ledger is not None:
+            ledger.tool_calls[tool_call_id] = dict(entry)
+            ledger.tool_call_refs.append(tool_call_id)
+        return entry
+
+    def _finish_tool_call(
+        self, record: _TurnRecord, event: AgentEvent
+    ) -> dict[str, Any]:
+        """TOOL_RESULT を対応する tool call record へ反映する."""
+        raw = event.raw if isinstance(event.raw, Mapping) else {}
+        tool_call_id = raw.get("tool_call_id")
+        entry: dict[str, Any] | None = None
+        if isinstance(tool_call_id, str):
+            entry = record.tool_calls_by_id.get(tool_call_id)
+        if entry is None:
+            # id を返さない runtime では最後の started call を結ぶ.
+            for candidate in reversed(record.tool_calls):
+                if candidate.get("status") == "started":
+                    entry = candidate
+                    break
+        if entry is None:
+            entry = self._track_tool_call(
+                record, event, turn_id=record.turn_id, tool_seq=len(record.tool_calls)
+            )
+        entry["status"] = "complete"
+        ledger = self._logs.get_turn(record.turn_id)
+        if ledger is not None:
+            known = ledger.tool_calls.get(str(entry["tool_call_id"]))
+            if isinstance(known, dict):
+                known["status"] = "complete"
+        return entry
 
     async def subscribe_run(
         self,
@@ -844,6 +1371,9 @@ class ChatService:
         record = self._turn_by_id.get(turn_id)
         if record is not None:
             record.cancel_reason = reason
+        # 割込直後の再 POST が 409 にならないよう、pump 終了を待たず即時解除する
+        if self._active_turns.get(thread_id) == turn_id:
+            self._active_turns.pop(thread_id, None)
         task = self._active_pumps.pop(thread_id, None)
         if task is not None:
             task.cancel()
