@@ -869,6 +869,21 @@ class ChatService:
             health["session_id"] = thread.session_id
         return health
 
+    @property
+    def judgments(self) -> JudgmentStore:
+        """turn 記録と同じ JudgmentStore (决定 3.5 の HTTP surface と共有)."""
+        return self._judgments
+
+    def monitor_health(self) -> dict[str, Any]:
+        """monitor hub の健全性 (Phase 3 决定 3.5、per-session は Phase 4)."""
+        return {
+            "healthy": True,
+            "hub": {
+                "replay_limit": self._hub.replay_limit,
+                "subscribers": self._hub.subscription_count(),
+            },
+        }
+
     def snapshot(self, thread_id: str) -> dict[str, Any]:
         thread = self._require_thread(thread_id)
         frames = self.frames(thread_id)
