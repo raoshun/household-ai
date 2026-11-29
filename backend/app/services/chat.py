@@ -693,6 +693,42 @@ class ChatService:
         self._session_activity[conversation_id] = tokyo_iso()
         return handle.session_id
 
+    def tool_capabilities(self) -> list[dict[str, Any]]:
+        """provider を起動せずに登録 tool の capabilities 一覧を返す (決定 3.4).
+
+        ``_open_session`` と同じ分岐で CustomToolDeclaration だけは作る。
+        conversation_id は placeholder で handler は実行しないため副作用はない。
+        """
+        placeholder = "__capabilities__"
+        if self._settings.agent_rule_tools and not self._settings.demo_rule_tools:
+            ctx: RuleToolContext | AgentRuleContext = AgentRuleContext(
+                audit=self._audit,
+                broker=self._broker,
+                conversation_id=placeholder,
+                db_path=self._settings.database_path,
+                rules_root=self._settings.rules_dir,
+                judgment_recorder=self._turn_judgments,
+            )
+            tools = build_agent_rule_tools(ctx)
+        else:
+            ctx = RuleToolContext(
+                audit=self._audit,
+                broker=self._broker,
+                conversation_id=placeholder,
+                judgments=self._judgments,
+                store=self._rules,
+            )
+            tools = build_rule_tools(ctx, only=self._rule_tool_names())
+        return [
+            {
+                "approval_mode": tool.approval_mode,
+                "description": tool.description,
+                "name": tool.name,
+                "parameters": dict(tool.parameters or {}),
+            }
+            for tool in tools
+        ]
+
     # ------------------------------------------------------------------ threads
 
     async def create_thread(
@@ -811,6 +847,11 @@ class ChatService:
 
     def turn_count(self, thread_id: str) -> int:
         return len(self._turns.get(thread_id, ()))
+
+    def active_turn_id(self, thread_id: str) -> str | None:
+        """実行中 turn があればその id (§4 events queue の待ち合わせ用)."""
+        self._require_thread(thread_id)
+        return self._active_turns.get(thread_id)
 
     async def health(self, thread_id: str | None = None) -> dict[str, Any]:
         """runtime の起動状態 (+ 必要なら thread に紐づく実行中 turn 情報)."""

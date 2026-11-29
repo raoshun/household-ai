@@ -56,6 +56,18 @@ CHAT_ROUTES: set[tuple[str, str]] = {
     ("POST", "/api/chat/sessions/{thread_id}/turns"),
 }
 
+#: Phase 3 AG-UI bridge = 契約 決定 3.4 の 8 endpoint (method, path)。
+AGUI_ROUTES: set[tuple[str, str]] = {
+    ("POST", "/api/agui/run"),
+    ("GET", "/api/agui/run"),
+    ("GET", "/api/agui/capabilities"),
+    ("GET", "/api/agui/sessions/{thread_id}/events"),
+    ("POST", "/api/agui/sessions/{thread_id}/events"),
+    ("POST", "/api/agui/sessions/{thread_id}/interrupt"),
+    ("PATCH", "/api/agui/sessions/{thread_id}/events/session"),
+    ("POST", "/api/agui/sessions/{thread_id}/events/fork"),
+}
+
 
 def endpoint_surface(app: FastAPI) -> set[tuple[str, str]]:
     """app が 公開 する (method, path) 集合。docs・openapi route を 除く 実体。"""
@@ -140,13 +152,13 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 
 def test_endpoint_surface_is_phase1_plus_chat(tmp_path: Path) -> None:
-    """mount 面 = Phase 1 11 endpoint + 契約 §4 chat 10 endpoint。hub・history 由来
-    の route が 無 い 事 を 固定 する。"""
+    """mount 面 = Phase 1 11 endpoint + 契約 §4 chat 10 endpoint + AG-UI 8 endpoint。
+    hub・history 由来 の route が 無 い 事 を 固定 する。"""
 
     # GET /api/health (liveness) は openapi schema に 出さ ない ため ここ に は 現れ
     # ない (test_health_is_public_liveness で 別途 検証)。
     assert endpoint_surface(create_app(settings_for(tmp_path))) == (
-        PHASE1_ROUTES | CHAT_ROUTES
+        PHASE1_ROUTES | CHAT_ROUTES | AGUI_ROUTES
     )
 
 
