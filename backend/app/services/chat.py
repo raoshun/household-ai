@@ -1465,8 +1465,7 @@ class ChatService:
     def approval(self, approval_id: str) -> dict[str, Any]:
         record = self._broker.get_approval(approval_id)
         if record is None:
-            msg = f"approval が見つかりません: {approval_id}"
-            raise UnknownApprovalError(msg)
+            raise UnknownApprovalError(approval_id=approval_id)
         return record.to_dict()
 
     async def resolve_approval(
@@ -1482,23 +1481,22 @@ class ChatService:
             msg = f"未Known の decided_by: {decided_by}"
             raise UnknownResolverError(msg)
         if self._broker.get_approval(approval_id) is None:
-            msg = f"approval が見つかりません: {approval_id}"
-            raise UnknownApprovalError(msg)
+            raise UnknownApprovalError(approval_id=approval_id)
         record = await self._broker.resolve_permission(
             approval_id,
             approved=approved,
             decided_by=decided_by,
             feedback=feedback,
         )
-        conversation_id = self._sessions.get(record.session_id)
+        conversation_id = self._sessions.get(record.prompt.session_id)
         if conversation_id is not None and conversation_id in self._threads:
             self._audit.record(
                 "approval_resolved" if approved else "approval_rejected",
                 actor=decided_by,
                 approval_id=approval_id,
                 conversation_id=conversation_id,
-                session_id=record.session_id,
-                tool_name=record.action,
+                session_id=record.prompt.session_id,
+                tool_name=record.prompt.tool_name,
             )
         return record.to_dict()
 

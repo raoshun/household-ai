@@ -3,9 +3,10 @@
 `uvicorn app.main:app` (README §13.4 L1122) で 起動 する app を 組み立てる。
 組立 内容 は 次 に 限定 する:
 
-- mount する 業務 endpoint は 契約 §2.7.1 の 11 個 (rules 7 + approvals 4) に
-  Phase 0 UI 契約 §4 の chat/session 10 endpoint を 加える。Phase 0 hub 本来 の
-  HITL・tools router と history API は 載せ ない
+- mount する 業務 endpoint は 契約 §2.7.1 の rules 7 + 承認 2 (Phase 3 決定 3.2 で
+  /api/rules/{rule_id}/approve|reject に 移設) に、Phase 0 UI 契約 §4 の chat/session
+  10 endpoint と Phase 3 決定 3.2 の HITL approvals 5 endpoint を 加える。tools router
+  と history API は 載せ ない
   (決定 1.28(2)・1.29・1.32)。業務 endpoint に 加え 無 認証 の
   `GET /api/health` (liveness) を 載せる (compose healthcheck 用)。
 - CORS は config.py 既存 の `api_cors_origins` を 再利用 する (決定 1.32)。

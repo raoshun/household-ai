@@ -27,7 +27,8 @@ from app.main import create_app
 USER_ID = "parent-a"
 PASSWORD = "household-test-password"
 
-#: phase 1 API surface = 契約 §2.7.1 L305-L317 の 11 endpoint (method, path)。
+#: rules API surface = 契約 §2.7.1 の rules 7 endpoint に、決定 3.2 で
+#: 旧 approvals の 承認・却下 を 移し た 2 endpoint を 加え た 面 (method, path)。
 PHASE1_ROUTES: set[tuple[str, str]] = {
     ("GET", "/api/rules"),
     ("POST", "/api/rules"),
@@ -36,10 +37,17 @@ PHASE1_ROUTES: set[tuple[str, str]] = {
     ("GET", "/api/rules/{rule_id}/versions"),
     ("POST", "/api/rules/{rule_id}/restore"),
     ("GET", "/api/rules/search"),
+    ("POST", "/api/rules/{rule_id}/approve"),
+    ("POST", "/api/rules/{rule_id}/reject"),
+}
+
+#: Phase 3 HITL approvals API = 契約 決定 3.2 の 5 endpoint (method, path)。
+APPROVALS_ROUTES: set[tuple[str, str]] = {
     ("GET", "/api/approvals"),
-    ("GET", "/api/approvals/{rule_id}"),
-    ("POST", "/api/approvals/{rule_id}/approve"),
-    ("POST", "/api/approvals/{rule_id}/reject"),
+    ("GET", "/api/approvals/{approval_id}"),
+    ("POST", "/api/approvals/{approval_id}/approve"),
+    ("POST", "/api/approvals/{approval_id}/reject"),
+    ("POST", "/api/approvals/resolve-pending"),
 }
 
 #: Phase 3 chat API = 契約 §4 の Chat / session 10 endpoint (method, path)。
@@ -152,13 +160,13 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 
 def test_endpoint_surface_is_phase1_plus_chat(tmp_path: Path) -> None:
-    """mount 面 = Phase 1 11 endpoint + 契約 §4 chat 10 endpoint + AG-UI 8 endpoint。
+    """mount 面 = rules 9 + HITL approvals 5 + 契約 §4 chat 10 + AG-UI 8 endpoint。
     hub・history 由来 の route が 無 い 事 を 固定 する。"""
 
     # GET /api/health (liveness) は openapi schema に 出さ ない ため ここ に は 現れ
     # ない (test_health_is_public_liveness で 別途 検証)。
     assert endpoint_surface(create_app(settings_for(tmp_path))) == (
-        PHASE1_ROUTES | CHAT_ROUTES | AGUI_ROUTES
+        PHASE1_ROUTES | APPROVALS_ROUTES | CHAT_ROUTES | AGUI_ROUTES
     )
 
 
@@ -255,14 +263,15 @@ def test_phase1_flow_smoke(client: TestClient) -> None:
     """作成 → 承認待ち 一覧 → 承認 が app 組立 経路 で 通る (create_app で 結線)。"""
 
     rule_id = create_rule(client)
-    listed = client.get("/api/approvals", headers=auth_header())
+    listed = client.get("/api/rules?status=pending_approval", headers=auth_header())
     assert listed.status_code == 200
     assert [item["id"] for item in listed.json()["items"]] == [rule_id]
 
-    approved = client.post(f"/api/approvals/{rule_id}/approve", headers=auth_header())
+    approved = client.post(f"/api/rules/{rule_id}/approve", headers=auth_header())
     assert approved.status_code == 200
     assert approved.json()["status"] == "active"
-    assert client.get("/api/approvals", headers=auth_header()).json()["count"] == 0
+    after = client.get("/api/rules?status=pending_approval", headers=auth_header())
+    assert after.json()["count"] == 0
 
 
 def test_preflight_allowed_for_configured_origin(client: TestClient) -> None:
