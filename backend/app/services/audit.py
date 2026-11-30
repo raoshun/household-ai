@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -17,6 +18,12 @@ from app.services.exceptions import (
 )
 
 AUDIT_ACTORS = ("family", "policy", "system", "agent")
+
+#: 契約 決定 4.4: rule 変更・承認 の actor は 認証 ユーザー 名 を 使う ため、
+#: spec の 4 actor 以外 で も 空白 を 含ま ない 64 文字 以内 の 1 token を 許容 する。
+#: (username は ApiUser.id 制約 = 空 でない 文字 列 に 合わせて いる が、
+#: 制御 文字・空白 を 弾く ため の 最低 限 の 検査 に 留める。)
+_USERNAME_ACTOR_RE = re.compile(r"[\w.@:\-]{1,64}")
 AUDIT_KINDS = (
     "approval",
     "judgment",
@@ -536,7 +543,7 @@ class AuditTrail:
         if kind not in AUDIT_KINDS:
             msg = f"未知の audit kind: {kind}"
             raise ValueError(msg)
-        if actor not in AUDIT_ACTORS:
+        if actor not in AUDIT_ACTORS and not _USERNAME_ACTOR_RE.fullmatch(actor):
             msg = f"未知の audit actor: {actor}"
             raise ValueError(msg)
         entry = AuditEntry(

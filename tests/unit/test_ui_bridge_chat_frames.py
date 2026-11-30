@@ -17,6 +17,7 @@ from app.agent.provider import ProviderHealth, SessionRequest
 from app.agent.runtime import AgentRuntime
 from app.config import Settings
 from app.services.advisor import HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
+from app.services.audit import AuditTrail
 from app.services.chat import ChatService, _TurnRecord
 from app.services.exceptions import UnknownThreadError
 from app.services.session_events import SESSION_EVENT_FRAME_TYPES, MonitorEventType
@@ -113,6 +114,7 @@ def _make_service(
     max_frames_per_thread: int = 50,
     demo_rule_tools: bool = True,
     monitor_heartbeat_seconds: float = 0.0,
+    audit: AuditTrail | None = None,
 ) -> tuple[ChatService, FakeProvider]:
     """frame series 検証用の service を作る.
 
@@ -129,6 +131,7 @@ def _make_service(
         monitor_heartbeat_seconds=monitor_heartbeat_seconds,
         runtime=runtime,
         settings=settings,
+        audit=audit,
     )
     return service, provider
 
@@ -433,3 +436,39 @@ async def test_unknown_thread_is_rejected_by_frames_and_subscription() -> None:
         service.frames("missing-thread")
     with pytest.raises(UnknownThreadError):
         await service.subscribe_frames("missing-thread").__aiter__().__anext__()
+
+
+# ---------------------------------------------------------------------------
+# 監査: 決定 4.4 よりセッション作成・削除・リネームを kind=session で記録する
+# ---------------------------------------------------------------------------
+
+
+async def test_thread_lifecycle_records_session_audit() -> None:
+    audit = AuditTrail()
+    service, _ = await _started_service(audit=audit)
+
+    thread = await service.create_thread(title="相談")
+    service.rename_thread(thread.thread_id, "相談 2")
+    await service.close_thread(thread.thread_id)
+
+    assert [
+        (entry.actor, entry.action, entry.target) for entry in audit.entries("session")
+    ] == [
+        ("family", "session_created", thread.thread_id),
+        ("family", "session_renamed", thread.thread_id),
+        ("family", "session_deleted", thread.thread_id),
+    ]
+
+
+async def test_closing_twice_records_session_deleted_once() -> None:
+    audit = AuditTrail()
+    service, _ = await _started_service(audit=audit)
+    thread = await service.create_thread(title="相談")
+
+    await service.close_thread(thread.thread_id)
+    await service.close_thread(thread.thread_id)
+
+    deleted = [
+        entry for entry in audit.entries("session") if entry.action == "session_deleted"
+    ]
+    assert [entry.target for entry in deleted] == [thread.thread_id]

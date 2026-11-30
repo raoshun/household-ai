@@ -817,6 +817,13 @@ class ChatService:
         self._threads[conversation_id] = thread
         self._sessions[session_id] = conversation_id
         self._logs.start_conversation(conversation_id, title=thread.title)
+        # 契約 決定 4.4: セッション 作成 は kind=session / actor=family で 監査。
+        self._audit.record(
+            action="session_created",
+            actor="family",
+            kind="session",
+            target=conversation_id,
+        )
         self._hub.bind_session(conversation_id=conversation_id, session_id=session_id)
         self._publish_monitor(
             thread,
@@ -845,6 +852,14 @@ class ChatService:
             thread,
             MonitorEventType.SESSION_CLOSED,
             {"session_id": thread.session_id},
+        )
+        # 契約 決定 4.4: DELETE endpoint (= close) を セッション 削除 と みなし、
+        # kind=session / actor=family で 監査 する。
+        self._audit.record(
+            action="session_deleted",
+            actor="family",
+            kind="session",
+            target=thread_id,
         )
         return thread
 
@@ -894,6 +909,13 @@ class ChatService:
         thread = self._require_thread(thread_id)
         thread.title = title
         self._logs.rename_conversation(thread_id, title)
+        # 契約 決定 4.4: セッション リネーム は kind=session / actor=family で 監査。
+        self._audit.record(
+            action="session_renamed",
+            actor="family",
+            kind="session",
+            target=thread_id,
+        )
         self._publish_monitor(
             thread, MonitorEventType.SESSION_EVENT_RECORDED, {"title": title}
         )
