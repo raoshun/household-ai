@@ -34,6 +34,7 @@ from app.services.audit import (
     ConversationTurn,
     JudgmentStore,
 )
+from app.services.conversation_store import ConversationStore, StoredMessage
 from app.services.exceptions import (
     ChatServiceError,
     ConcurrencyLimitError,
@@ -209,9 +210,12 @@ class ChatService:
         audit: AuditTrail | None = None,
         hub: MonitorHub | None = None,
         settings: Settings | None = None,
+        conversation_store: ConversationStore | None = None,
         monitor_heartbeat_seconds: float | None = None,
     ) -> None:
         self._settings = settings if settings is not None else load_settings()
+        # Phase 4 決定 4.3: 注入時のみ conversations/messages へ鏡像書き込みする。
+        self._conversation_store = conversation_store
         # chat glue が呼ぶ approvals(session_id=...) / resolve_permission は
         # permissions_api.PermissionBrokerFacade 側の名前 (§4/§5)。
         self._broker = (
@@ -407,6 +411,186 @@ class ChatService:
             entry["turn_id"] = str(turn_id)
         messages.append(entry)
         return entry
+
+    # ----------------------------------------------------- persistence mirrors
+
+    def _persist_thread_created(self, thread: Thread) -> None:
+        """Thread 作成に対応する conversations 行を追加する (決定 4.3)。"""
+        store = self._conversation_store
+        if store is None:
+            return
+        with contextlib.suppress(Exception):
+            store.create(
+                thread.thread_id,
+                created_at=thread.created_at,
+                model=thread.model,
+                title=thread.title,
+            )
+
+    def _persist_thread_renamed(self, thread_id: str, title: str) -> None:
+        store = self._conversation_store
+        if store is None:
+            return
+        with contextlib.suppress(Exception):
+            store.rename(thread_id, title=title, updated_at=tokyo_iso())
+
+    def _persist_thread_deleted(self, thread_id: str) -> None:
+        """delete_thread で DB 行を削除する (close は削除しない)。"""
+        store = self._conversation_store
+        if store is None:
+            return
+        with contextlib.suppress(Exception):
+            store.delete(thread_id)
+
+    def _persist_forked_message(
+        self, thread_id: str, message: Mapping[str, Any]
+    ) -> None:
+        """fork replay で複製したメッセージを messages 行に残す (turn なし)。"""
+        store = self._conversation_store
+        if store is None:
+            return
+        with contextlib.suppress(Exception):
+            store.append_message(
+                f"{thread_id}:f{message['seq']}",
+                thread_id,
+                content=str(message["text"]),
+                created_at=str(message.get("created_at") or tokyo_iso()),
+                metadata={"source": "fork"},
+                role=str(message["role"]),
+            )
+
+    def _persist_turn(self, ledger: ConversationTurn, record: _TurnRecord) -> None:
+        """完走 turn の user / assistant メッセージを messages 行へ残す (決定 4.3)。
+
+        user 行には terminal 情報 (stop_reason / terminal_at) も metadata へ持つ。
+        assistant 本文が空の turn でも user 行があるため、再起動後に同じ
+        canonical turn id を再開できる。永続化失敗でチャットを止めない。
+        """
+        store = self._conversation_store
+        if store is None:
+            return
+        terminal_at = ledger.completed_at or record.completed_at or tokyo_iso()
+        base_meta: dict[str, Any] = {
+            "source": "chat",
+            "stop_reason": record.stop_reason or ledger.stop_reason,
+            "turn_id": ledger.turn_id,
+        }
+        with contextlib.suppress(Exception):
+            store.append_message(
+                f"{ledger.turn_id}:user",
+                ledger.conversation_id,
+                content=ledger.user_text,
+                created_at=ledger.started_at,
+                metadata={**base_meta, "terminal_at": terminal_at},
+                role="user",
+            )
+            if ledger.message_id:
+                store.append_message(
+                    ledger.message_id,
+                    ledger.conversation_id,
+                    content=record.text,
+                    created_at=record.completed_at or terminal_at,
+                    metadata=base_meta,
+                    role="assistant",
+                )
+
+    def rehydrate(self) -> int:
+        """DB から会話と messages を復元する (決定 4.3、起動時のみ呼ぶ)。
+
+        provider session は復元できないため session_id は None のまま。
+        _start_turn が session を遅延オープンするので「続けて発言」は可能。
+        中断・キャンセルで未完走だった turn は永続化されていないため復元しない。
+        返り値は復元した会話数。
+        """
+        store = self._conversation_store
+        if store is None:
+            return 0
+        restored = 0
+        for conversation in store.load():
+            if conversation.conversation_id in self._threads:
+                continue
+            thread_id = conversation.conversation_id
+            self._threads[thread_id] = Thread(
+                created_at=conversation.created_at,
+                model=conversation.model or self._settings.model,
+                session_id=None,
+                thread_id=thread_id,
+                title=conversation.title,
+            )
+            self._logs.start_conversation(thread_id, title=conversation.title)
+            self._restore_messages(thread_id, conversation.messages)
+            restored += 1
+        return restored
+
+    def _restore_messages(
+        self, thread_id: str, messages: Sequence[StoredMessage]
+    ) -> None:
+        """messages 行をメモリ構造 (message 列 + turn 台帳) へ replay する。"""
+        pending_user: StoredMessage | None = None
+        pending_text = ""
+        pending_message_id = ""
+
+        def flush() -> None:
+            nonlocal pending_user, pending_text, pending_message_id
+            if pending_user is None:
+                return
+            turn_id = str(pending_user.metadata.get("turn_id", ""))
+            if not turn_id:
+                pending_user = None
+                return
+            stop_reason = str(pending_user.metadata.get("stop_reason") or "end_turn")
+            completed_at = str(
+                pending_user.metadata.get("terminal_at") or pending_user.created_at
+            )
+            self._logs.restore_turn(
+                assistant_text=pending_text,
+                completed_at=completed_at,
+                conversation_id=thread_id,
+                message_id=pending_message_id,
+                started_at=pending_user.created_at,
+                stop_reason=stop_reason,
+                turn_id=turn_id,
+                user_text=pending_user.content,
+            )
+            record = _TurnRecord(
+                completed_at=completed_at,
+                conversation_id=thread_id,
+                created_at=pending_user.created_at,
+                session_id=None,
+                stop_reason=stop_reason,
+                text=pending_text,
+                turn_id=turn_id,
+            )
+            self._turns.setdefault(thread_id, []).append(record)
+            self._turn_by_id[turn_id] = record
+            pending_user = None
+            pending_text = ""
+            pending_message_id = ""
+
+        for message in messages:
+            turn_id = message.metadata.get("turn_id")
+            if message.role == "user" and turn_id:
+                flush()
+                pending_user = message
+            elif (
+                message.role == "assistant"
+                and pending_user is not None
+                and turn_id == pending_user.metadata.get("turn_id")
+            ):
+                # turn を又がない assistant 行 (fork 由来想定) は本文へ足さない
+                pending_text = message.content
+                pending_message_id = message.message_id
+            self._append_message(
+                thread_id,
+                {
+                    "created_at": message.created_at,
+                    "role": message.role,
+                    "source": str(message.metadata.get("source", "chat")),
+                    "text": message.content,
+                    **({"turn_id": turn_id} if turn_id else {}),
+                },
+            )
+        flush()
 
     def _frame_history(self, thread_id: str) -> deque[dict[str, Any]]:
         history = self._frames.get(thread_id)
@@ -817,6 +1001,7 @@ class ChatService:
         self._threads[conversation_id] = thread
         self._sessions[session_id] = conversation_id
         self._logs.start_conversation(conversation_id, title=thread.title)
+        self._persist_thread_created(thread)
         # 契約 決定 4.4: セッション 作成 は kind=session / actor=family で 監査。
         self._audit.record(
             action="session_created",
@@ -865,6 +1050,7 @@ class ChatService:
 
     async def delete_thread(self, thread_id: str) -> None:
         await self.close_thread(thread_id)
+        self._persist_thread_deleted(thread_id)
         if thread_id in self._threads:
             self._threads[thread_id].closed_at = (
                 self._threads[thread_id].closed_at or tokyo_iso()
@@ -896,7 +1082,8 @@ class ChatService:
                 role="user",
                 source="fork",
             )
-            self._append_message(forked.thread_id, record)
+            entry = self._append_message(forked.thread_id, record)
+            self._persist_forked_message(forked.thread_id, entry)
             replayed += 1
         self._publish_monitor(
             forked,
@@ -909,6 +1096,7 @@ class ChatService:
         thread = self._require_thread(thread_id)
         thread.title = title
         self._logs.rename_conversation(thread_id, title)
+        self._persist_thread_renamed(thread_id, title)
         # 契約 決定 4.4: セッション リネーム は kind=session / actor=family で 監査。
         self._audit.record(
             action="session_renamed",
@@ -1335,6 +1523,7 @@ class ChatService:
             error=state.error_payload,
             usage=state.usage,
         )
+        self._persist_turn(ledger, record)
 
         if message_id is not None:
             self._publish_monitor(

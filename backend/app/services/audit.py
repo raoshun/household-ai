@@ -355,6 +355,45 @@ class ConversationLog:
         turn.completed_at = tokyo_iso()
         return turn
 
+    def restore_turn(
+        self,
+        *,
+        conversation_id: str,
+        turn_id: str,
+        user_text: str,
+        assistant_text: str = "",
+        message_id: str = "",
+        stop_reason: str = "end_turn",
+        started_at: str,
+        completed_at: str,
+    ) -> ConversationTurn:
+        """起動時に完走済み turn を復元する (Phase 4 契約 決定 4.3)。
+
+        実行中 turn の terminal 化は complete_turn が担うため、ここでは
+        記録済み値をそのまま terminal な turn として構成する。turn_id が
+        canonical 規則 (`{conversation_id}:t{n}`) で採番され続けるよう、
+        必ず _turn_ids_by_conversation へ登録する。user メッセージ entry も
+        queue_turn と同じ形 _messages へ補う。
+        """
+        turn = ConversationTurn(
+            assistant_text=assistant_text,
+            completed_at=completed_at,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            started_at=started_at,
+            status=_TERMINAL_STATUS_BY_STOP_REASON.get(stop_reason, "completed"),
+            stop_reason=stop_reason,
+            turn_id=turn_id,
+            user_text=user_text,
+        )
+        self._turns[turn_id] = turn
+        self._turn_order.append(turn_id)
+        self._turn_ids_by_conversation.setdefault(conversation_id, []).append(turn_id)
+        self._messages.setdefault(conversation_id, []).append(
+            {"content": user_text, "created_at": started_at, "role": "user"}
+        )
+        return turn
+
     def get_turn(self, turn_id: str) -> ConversationTurn | None:
         return self._turns.get(turn_id)
 
