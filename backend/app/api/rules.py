@@ -32,6 +32,7 @@ from app.models.rule import RuleBody, RuleCategory, RuleFrontMatter, RuleStatus
 from app.repositories import rule_repository
 from app.services import rules as services_rules
 from app.services import search_service
+from app.services.audit import AuditTrail
 from app.services.exceptions import (
     ProblemEmitter,
     ProblemRule,
@@ -77,9 +78,24 @@ def require_api_user(request: Request) -> ApiUser:
     return require(request)
 
 
+def get_audit_trail(request: Request) -> AuditTrail:
+    """共有 監査台帳 を app.state から 返す (契約 決定 4.4)。
+
+    lifespan 未 起動 の app (unit test で state を 手 構築 する 場合 など) は
+    in-memory の 新規 trail を state に 生成 し て 使う。
+    """
+
+    audit = getattr(request.app.state, "audit", None)
+    if audit is None:
+        audit = AuditTrail()
+        request.app.state.audit = audit
+    return audit
+
+
 RulesConnectionDep = Annotated[sqlite3.Connection, Depends(get_rules_connection)]
 RulesRootDep = Annotated[Path, Depends(get_rules_root)]
 ApiUserDep = Annotated[ApiUser, Depends(require_api_user)]
+AuditDep = Annotated[AuditTrail, Depends(get_audit_trail)]
 
 # ---------------------------------------------------------------------------
 # response model (決定 1.31(1)/(2))
@@ -419,6 +435,7 @@ async def create_rule(
     conn: RulesConnectionDep,
     rules_root: RulesRootDep,
     user: ApiUserDep,
+    audit: AuditDep,
 ) -> RuleDetailResponse:
     """rule を 作成 する (契約 §2.7・決定 1.10)。201 で 詳細 を 返す。
 
@@ -456,6 +473,14 @@ async def create_rule(
         body=body,
         change_reason="作成",
     )
+    # 契約 決定 4.4: ルール 作成 は kind=rule_mutation / actor=認証 ユーザー 名。
+    audit.record(
+        action="rule_created",
+        actor=user.id,
+        detail={"version": 1},
+        kind="rule_mutation",
+        target=result.rule_id,
+    )
     return build_rule_detail(conn, rules_root=rules_root, rule_id=result.rule_id)
 
 
@@ -466,6 +491,7 @@ async def revise_rule(
     conn: RulesConnectionDep,
     rules_root: RulesRootDep,
     user: ApiUserDep,
+    audit: AuditDep,
 ) -> RuleDetailResponse:
     """rule を 改訂 し、新 version を pending_approval に する (決定 1.30)。
 
@@ -527,6 +553,13 @@ async def revise_rule(
         expected_status=current_fm.status.value,
         change_reason="内容変更",
     )
+    audit.record(
+        action="rule_revised",
+        actor=user.id,
+        detail={"version": current_fm.version + 1},
+        kind="rule_mutation",
+        target=rule_id,
+    )
     return build_rule_detail(conn, rules_root=rules_root, rule_id=rule_id)
 
 
@@ -537,6 +570,7 @@ def restore_rule_version(
     conn: RulesConnectionDep,
     rules_root: RulesRootDep,
     user: ApiUserDep,
+    audit: AuditDep,
 ) -> RuleDetailResponse:
     """過去 version の 本文 で 新 version を 作リ 直 し、即 ACTIVE に する。
 
@@ -585,6 +619,16 @@ def restore_rule_version(
         expected_status=current_fm.status.value,
         change_reason=f"v{version} による復元",
     )
+    audit.record(
+        action="rule_restored",
+        actor=user.id,
+        detail={
+            "restored_from_version": version,
+            "version": current_fm.version + 1,
+        },
+        kind="rule_mutation",
+        target=rule_id,
+    )
     return build_rule_detail(conn, rules_root=rules_root, rule_id=rule_id)
 
 
@@ -632,6 +676,7 @@ def _decide(
     conn: sqlite3.Connection,
     rules_root: Path,
     reviewed_by: str,
+    audit: AuditTrail,
     *,
     is_approve: bool,
 ) -> RuleDetailResponse:
@@ -656,6 +701,14 @@ def _decide(
         reviewed_at=tokyo_now(),
         review_comment=None if submission is None else submission.review_comment,
     )
+    # 契約 決定 4.4: ルール 承認・却下 は kind=approval / actor=審査者 で 監査。
+    audit.record(
+        action="approval_resolved" if is_approve else "approval_rejected",
+        actor=reviewed_by,
+        detail={"target_type": "rule"},
+        kind="approval",
+        target=rule_id,
+    )
     return build_rule_detail(conn, rules_root=rules_root, rule_id=rule_id)
 
 
@@ -665,11 +718,20 @@ def approve_rule(
     conn: RulesConnectionDep,
     rules_root: RulesRootDep,
     user: ApiUserDep,
+    audit: AuditDep,
     submission: ReviewSubmission | None = None,
 ) -> RuleDetailResponse:
     """pending_approval を ACTIVE へ 昇格 さ せる (決定 1.11・1.28(1))。"""
 
-    return _decide(rule_id, submission, conn, rules_root, user.id, is_approve=True)
+    return _decide(
+        rule_id,
+        submission,
+        conn,
+        rules_root,
+        user.id,
+        audit,
+        is_approve=True,
+    )
 
 
 @router.post("/api/rules/{rule_id}/reject", response_model=RuleDetailResponse)
@@ -678,8 +740,17 @@ def reject_rule(
     conn: RulesConnectionDep,
     rules_root: RulesRootDep,
     user: ApiUserDep,
+    audit: AuditDep,
     submission: ReviewSubmission | None = None,
 ) -> RuleDetailResponse:
     """pending_approval を REJECTED に する (決定 1.11、本文 は 保持)。"""
 
-    return _decide(rule_id, submission, conn, rules_root, user.id, is_approve=False)
+    return _decide(
+        rule_id,
+        submission,
+        conn,
+        rules_root,
+        user.id,
+        audit,
+        is_approve=False,
+    )

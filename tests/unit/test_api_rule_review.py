@@ -493,3 +493,59 @@ def test_approvers_endpoint_not_implemented(env: Any) -> None:
     client, _conn, _root = env
     for path in ("/api/approvers",):
         assert client.get(path, headers=_auth_header()).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 監査: 決定 4.4 より承認・却下を審査者ユーザー名を actor として記録する
+# ---------------------------------------------------------------------------
+
+
+def _approval_rows(client: TestClient) -> list[tuple[str, str, str, dict[str, Any]]]:
+    # テスト用アプリは lifespan を通らないため、get_audit_trail が
+    # app.state へ載せた台帳を直接読む
+    audit = client.app.state.audit
+    return [
+        (entry.actor, entry.action, entry.target, entry.detail)
+        for entry in audit.entries("approval")
+    ]
+
+
+def test_approve_records_audit_with_reviewer(env: Any) -> None:
+    client, _conn, _root = env
+    rule_id = create_rule(client)
+    assert_ok(approve_by_api(client, rule_id, {"review_comment": "確認済み"}))
+    assert _approval_rows(client) == [
+        (USER_ID, "approval_resolved", rule_id, {"target_type": "rule"})
+    ]
+
+
+def test_external_approve_records_auditor_username(env: Any) -> None:
+    """監査 actor 規格外ユーザー名 (parent-b) もそのまま記録される。"""
+    client, _conn, _root = env
+    rule_id = create_rule(client)
+    assert_ok(
+        client.post(
+            f"/api/rules/{rule_id}/approve",
+            headers=_auth_header(OTHER_USER, OTHER_PASSWORD),
+        )
+    )
+    assert _approval_rows(client) == [
+        (OTHER_USER, "approval_resolved", rule_id, {"target_type": "rule"})
+    ]
+
+
+def test_reject_records_audit(env: Any) -> None:
+    client, _conn, _root = env
+    rule_id = create_rule(client)
+    assert_ok(reject_by_api(client, rule_id, {"review_comment": "差し戻し"}))
+    assert _approval_rows(client) == [
+        (USER_ID, "approval_rejected", rule_id, {"target_type": "rule"})
+    ]
+
+
+def test_failed_review_records_no_audit(env: Any) -> None:
+    client, _conn, _root = env
+    assert_problem(
+        approve_by_api(client, "missing-001"), 404, "unknown_error.approval_not_found"
+    )
+    assert _approval_rows(client) == []

@@ -66,15 +66,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # warning に 留める (chat endpoint は 後 の request で 明示 的 に 失敗 する)。
         # 監査台帳 は DB sink 付き で 組み、audit_logs の 直近 を 再読込 し 直す
         # (Phase 4 契約 決定 4.2。DB 初期化 直後 な ので migration 適用 済み)。
-        chat = ChatService(
-            settings=cfg,
-            audit=build_persistent_audit_trail(cfg.database_path),
-        )
+        audit = build_persistent_audit_trail(cfg.database_path)
+        chat = ChatService(settings=cfg, audit=audit)
         try:
             await chat.start()
         except Exception:  # 起動失敗でも app は生かす (chat 機能のみ downgrade)
             logger.warning("chat service 起動 に 失敗 し まし た", exc_info=True)
         startup_app.state.chat_service = chat
+        # rules endpoint など chat 以外 の 記録点 から も 同一 監査台帳 を 使 わ せる。
+        startup_app.state.audit = audit
         yield None
         await chat.stop()
 

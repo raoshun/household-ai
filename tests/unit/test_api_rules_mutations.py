@@ -870,3 +870,50 @@ def test_restore_without_version_query_is_400(env: Any) -> None:
     client, _conn, _root = env
     response = client.post("/api/rules/missing-001/restore", headers=_auth_header())
     assert_problem(response, 400, "unknown_error.invalid_request")
+
+
+# ---------------------------------------------------------------------------
+# 監査: 決定 4.4 より作成・改訂・復元を rule_mutation として記録する
+# ---------------------------------------------------------------------------
+
+
+def _audit_rows(
+    client: TestClient, kind: str
+) -> list[tuple[str, str, str, dict[str, Any]]]:
+    # テスト用アプリは lifespan を通らないため、get_audit_trail が
+    # app.state へ載せた台帳を直接読む
+    audit = client.app.state.audit
+    return [
+        (entry.actor, entry.action, entry.target, entry.detail)
+        for entry in audit.entries(kind)
+    ]
+
+
+def test_create_revise_restore_record_audit(env: Any) -> None:
+    client, conn, root = env
+    rule_id = created_id(create_rule(client, rule_md()))
+    assert _audit_rows(client, "rule_mutation") == [
+        (USER_ID, "rule_created", rule_id, {"version": 1})
+    ]
+
+    approve(conn, root, rule_id)
+    assert revise_rule(client, rule_id, bad_rule_md("金曜の夜")).status_code == 200
+    approve(conn, root, rule_id)  # active v2
+
+    assert restore_version(client, rule_id, 1).status_code == 200
+    assert _audit_rows(client, "rule_mutation") == [
+        (USER_ID, "rule_created", rule_id, {"version": 1}),
+        (USER_ID, "rule_revised", rule_id, {"version": 2}),
+        (USER_ID, "rule_restored", rule_id, {"restored_from_version": 1, "version": 3}),
+    ]
+
+
+def test_failed_mutations_record_no_audit(env: Any) -> None:
+    client, conn, root = env
+    rule_id = created_id(create_rule(client, rule_md()))
+    reject(conn, root, rule_id)  # rejected → 変更系の操作は 409 (決定 1.11)
+
+    assert revise_rule(client, rule_id, bad_rule_md("木曜の夜")).status_code == 409
+    assert restore_version(client, rule_id, 1).status_code == 409
+    # 失敗は台帳へ書き込まれないため、作成の 1 件のまま
+    assert [row[1] for row in _audit_rows(client, "rule_mutation")] == ["rule_created"]
