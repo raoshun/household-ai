@@ -577,10 +577,16 @@ class ChatService:
                     turn_id=turn_id,
                 )
                 if pending_message_id:
+                    # 復元 frame の本文は frontend の frame 正規化が読む
+                    # text_preview でも保持する (通常 stream と違い delta が無いため).
                     self._publish_monitor(
                         thread,
                         MonitorEventType.MESSAGE_COMPLETE,
-                        {"message_id": pending_message_id, "text": pending_text},
+                        {
+                            "message_id": pending_message_id,
+                            "text": pending_text,
+                            "text_preview": pending_text,
+                        },
                         turn_id=turn_id,
                     )
                 self._publish_monitor(
