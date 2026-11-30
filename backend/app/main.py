@@ -40,6 +40,7 @@ from app.config import Settings, load_settings
 from app.db.database import init_database
 from app.services.audit_logs import build_persistent_audit_trail
 from app.services.chat import ChatService
+from app.services.conversation_store import ConversationStore
 from app.services.exceptions import ProblemEmitter
 
 logger = logging.getLogger("household-ai.main")
@@ -67,7 +68,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # 監査台帳 は DB sink 付き で 組み、audit_logs の 直近 を 再読込 し 直す
         # (Phase 4 契約 決定 4.2。DB 初期化 直後 な ので migration 適用 済み)。
         audit = build_persistent_audit_trail(cfg.database_path)
-        chat = ChatService(settings=cfg, audit=audit)
+        # 会話の永続化 (Phase 4 契約 決定 4.3): ChatService のメモリ台帳を
+        # conversations/messages へ鏡像し、起動時に完了済み会話を復元する。
+        chat = ChatService(
+            settings=cfg,
+            audit=audit,
+            conversation_store=ConversationStore(cfg.database_path),
+        )
+        try:
+            restored_threads = chat.rehydrate()
+            if restored_threads:
+                logger.info("会話 %d 件を復元しました", restored_threads)
+        except Exception:  # 復元失敗でも app は生かす (履歴のみ downgrade)
+            logger.warning("会話の復元に失敗しました", exc_info=True)
         try:
             await chat.start()
         except Exception:  # 起動失敗でも app は生かす (chat 機能のみ downgrade)
