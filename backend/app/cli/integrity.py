@@ -10,9 +10,12 @@
    番号 と 一致 していること (過不足 = 異常)。
 4. ``rule_current_version``: 全 rules.current_version が 指す 版が
    rule_versions に 実在 する こと (rules ↔ rule_versions の 対応)。
+5. ``messages_orphans``: 全 messages.conversation_id が conversations.id を
+   指す こと (契約 決定 5.4 が 個別 に 要求 する 孤立 行 検査)。
 
 ``mode=ro`` で 開く ため 検査 自体 は DB を 変更 しない。
-stdout へ JSON レポート、 1 つ でも 失敗 が あれば exit 1。
+正常 では 1 行 サマリ を 出力 し、 1 つ でも 失敗 が あれば 検査 結果 JSON を
+stdout へ 出して exit 1。
 """
 
 from __future__ import annotations
@@ -96,6 +99,27 @@ def _check_rule_current_version(conn: sqlite3.Connection) -> tuple[bool, Any]:
     }
 
 
+def _check_messages_orphans(conn: sqlite3.Connection) -> tuple[bool, Any]:
+    orphans = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT m.id AS message_id, m.conversation_id
+            FROM messages AS m
+            WHERE NOT EXISTS (
+                SELECT 1 FROM conversations AS c WHERE c.id = m.conversation_id
+            )
+            ORDER BY m.id
+            """
+        )
+    ]
+    ok = not orphans
+    return ok, None if ok else {
+        "count": len(orphans),
+        "samples": orphans[:MAX_VIOLATION_SAMPLES],
+    }
+
+
 def run_integrity_checks(db_path: Path) -> dict[str, Any]:
     """全 検査 を 実行 し JSON 化 できる レポート を 返す。
 
@@ -121,6 +145,7 @@ def run_integrity_checks(db_path: Path) -> dict[str, Any]:
             ("foreign_key_check", _check_foreign_keys),
             ("user_version", _check_user_version),
             ("rule_current_version", _check_rule_current_version),
+            ("messages_orphans", _check_messages_orphans),
         ):
             try:
                 ok, details = check(conn)
@@ -149,9 +174,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     db_path = args.db if args.db is not None else load_settings().database_path
     report = run_integrity_checks(db_path)
+    if report["ok"]:
+        names = ", ".join(item["name"] for item in report["checks"])
+        print(f"integrity ok: {db_path} ({names})")
+        return 0
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
     print()
-    return 0 if report["ok"] else 1
+    return 1
 
 
 if __name__ == "__main__":

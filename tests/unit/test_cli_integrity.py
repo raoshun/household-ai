@@ -58,6 +58,7 @@ def test_valid_database_passes(tmp_path: Path) -> None:
         "foreign_key_check",
         "user_version",
         "rule_current_version",
+        "messages_orphans",
     }
     assert all(item["ok"] for item in report["checks"])
 
@@ -124,12 +125,36 @@ def test_user_version_mismatch_detected(tmp_path: Path) -> None:
     assert version[0]["details"]["actual"] == 1
 
 
-def test_cli_exit_code_and_json(
+def test_orphan_message_detected(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    # foreign_keys off の 直接 書き込み で 孤児 messages 行 を 作る。
+    conn = sqlite3.connect(db)
+    conn.execute(
+        """
+        INSERT INTO messages (id, conversation_id, role, content, created_at)
+        VALUES ('msg-0001', 'ghost-thread', 'user', 'こんにちは', ?)
+        """,
+        (TS,),
+    )
+    conn.commit()
+    conn.close()
+
+    report = run_integrity_checks(db)
+    assert report["ok"] is False
+    orphans = [item for item in report["checks"] if item["name"] == "messages_orphans"]
+    assert orphans[0]["ok"] is False
+    assert orphans[0]["details"]["samples"] == [
+        {"message_id": "msg-0001", "conversation_id": "ghost-thread"}
+    ]
+
+
+def test_cli_exit_code_and_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = _db(tmp_path)
     assert main(["--db", str(db)]) == 0
-    assert json.loads(capsys.readouterr().out)["ok"] is True
+    ok_out = capsys.readouterr().out
+    assert ok_out.startswith("integrity ok:")
 
     broken = tmp_path / "absent.db"
     assert main(["--db", str(broken)]) == 1
