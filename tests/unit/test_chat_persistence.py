@@ -237,6 +237,44 @@ def test_rehydrate_restores_messages_and_turn_continuity(db_path: str) -> None:
     assert turn_ids.count(f"{thread_id}:t1") == 2
 
 
+def test_rehydrate_replays_transcript_frames(db_path: str) -> None:
+    async def first_life() -> tuple[str, list[dict[str, Any]]]:
+        service = await _make_service(db_path)
+        thread = await service.create_thread(title="相談")
+        await _complete_turn(service, thread.thread_id, "おふろの相談")
+        return thread.thread_id, service.frames(thread.thread_id, after_seq=0)
+
+    thread_id, live_frames = asyncio.run(first_life())
+
+    async def second_life() -> list[dict[str, Any]]:
+        service = await _make_service(db_path)
+        assert service.rehydrate() == 1
+        return service.frames(thread_id, after_seq=0)
+
+    restored_frames = asyncio.run(second_life())
+    assert restored_frames, "再起動後に frame replay が空では transcript が描画できない"
+
+    def by_type(event_type: str) -> list[dict[str, Any]]:
+        return [f for f in restored_frames if f["event_type"] == event_type]
+
+    started = by_type("agent_run_started")
+    completed = by_type("message_complete")
+    finished = by_type("run_finished")
+    assert len(started) == len(completed) == len(finished) == 1
+    assert started[0]["turn_id"] == f"{thread_id}:t0"
+    assert started[0]["payload"]["input_preview"] == "おふろの相談"
+    assert completed[0]["payload"]["text"] == "了解"
+    assert completed[0]["payload"]["message_id"] == f"{thread_id}:m2"
+    assert finished[0]["payload"]["stop_reason"] == "end_turn"
+
+    seqs = [f["seq"] for f in restored_frames]
+    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
+    terminal_types = ("agent_run_started", "message_complete", "run_finished")
+    assert {
+        e: sum(1 for f in live_frames if f["event_type"] == e) for e in terminal_types
+    } == {e: 1 for e in terminal_types}
+
+
 def test_fork_copies_persist_and_rehydrate(db_path: str) -> None:
     async def scenario() -> str:
         service = await _make_service(db_path)
