@@ -27,7 +27,14 @@ interface DetailState {
   errorText: string | null;
 }
 
-export default function RuleDetailScreen({ ruleId, runtime = {} }: RuleDetailScreenProps) {
+// デフォルトの runtime は共有の不変オブジェクト (毎レンダー新規リテラルだと
+// resolved が不安定になりロード effect が無限再走する)。
+const EMPTY_RUNTIME: Partial<RulesRuntime> = {}
+
+export default function RuleDetailScreen({
+  ruleId,
+  runtime = EMPTY_RUNTIME,
+}: RuleDetailScreenProps) {
   const resolved = useMemo<RulesRuntime>(() => ({ ...defaultRulesRuntime, ...runtime }), [runtime]);
   const [state, setState] = useState<DetailState | null>(null);
   const requestSeq = useRef(0);

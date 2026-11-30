@@ -40,7 +40,15 @@ const FIELD_LABELS: ReadonlyArray<{ key: keyof RuleFormValues; label: string; ty
   { key: "tags", label: "タグ (カンマ区切り)", type: "text" },
 ];
 
-export default function RuleEditorScreen({ ruleId = null, runtime = {} }: RuleEditorScreenProps) {
+// 無指定時の runtime は共有の不変オブジェクトにする。毎レンダーごとの新規
+// リテラルだと resolved が不安定になり、編集ロード effect が再走して入力値を
+// 初期値で上書きしてしまう。
+const EMPTY_RUNTIME: Partial<RulesRuntime> = {}
+
+export default function RuleEditorScreen({
+  ruleId = null,
+  runtime = EMPTY_RUNTIME,
+}: RuleEditorScreenProps) {
   const resolved = useMemo<RulesRuntime>(() => ({ ...defaultRulesRuntime, ...runtime }), [runtime]);
   const isEdit = ruleId !== null;
 
