@@ -27,6 +27,22 @@ describe("RulesScreen", () => {
     );
   });
 
+  it("runtime 未指定でも再レンダーで一覧を再取得しない (回帰: 既定 object の不安定参照)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => [],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerender } = render(<RulesScreen />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    rerender(<RulesScreen />);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
   it("検索フォームから q を送る", async () => {
     const searchRules = vi.fn().mockResolvedValue(SAMPLE_SEARCH_HITS);
     render(<RulesScreen runtime={{ searchRules, fetchRules: vi.fn().mockResolvedValue([]) }} />);

@@ -28,7 +28,11 @@ interface SearchState {
   errorText: string | null;
 }
 
-export default function RulesScreen({ runtime = {} }: RulesScreenProps) {
+// デフォルトの runtime は共有の不変オブジェクト (毎レンダー新規リテラルだと
+// resolved が不安定になりロード effect が無限再走する)。
+const EMPTY_RUNTIME: Partial<RulesRuntime> = {};
+
+export default function RulesScreen({ runtime = EMPTY_RUNTIME }: RulesScreenProps) {
   const resolved = useMemo<RulesRuntime>(() => ({ ...defaultRulesRuntime, ...runtime }), [runtime]);
   const [list, setList] = useState<ListState | null>(null);
   const [searchQuery, setSearchQuery] = useState("");

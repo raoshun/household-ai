@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from app.agent.events import AgentEvent, AgentEventType
+from app.agent.permissions import PermissionPrompt
 from app.agent.provider import ProviderHealth, SessionRequest
 from app.agent.runtime import AgentRuntime
 from app.clock import tokyo_now
@@ -133,6 +134,13 @@ async def _service_with(
 
 def _frame_types(service: ChatService, thread_id: str) -> list[str]:
     return [frame_item["event_type"] for frame_item in service.frames(thread_id)]
+
+
+def _permission_events() -> list[AgentEvent]:
+    return [
+        AgentEvent(type=AgentEventType.PERMISSION_REQUEST, tool_name="propose_rule"),
+        AgentEvent(type=AgentEventType.SESSION_IDLE),
+    ]
 
 
 async def _finish_pump(service: ChatService, thread_id: str) -> None:
@@ -435,3 +443,144 @@ async def test_reap_once_skips_fresh_and_active_sessions() -> None:
     assert await service._reap_once() == [thread.thread_id]
     assert thread.session_id is None
     assert provider.sessions == {}
+
+
+async def test_permission_request_notifies_when_hook_absent() -> None:
+    """hook 非結線の注入 runtime では slice A 互換の自動解決通知 frame を保つ."""
+    service, _ = await _service_with(_permission_events())
+    thread = await service.create_thread(title="相談")
+    await service.post_turn(thread.thread_id, "ゴミ出しのルールを作って")
+    await _finish_pump(service, thread.thread_id)
+
+    frames = service.frames(thread.thread_id)
+    permission = [f for f in frames if f["event_type"] == "permission_requested"]
+    assert len(permission) == 1
+    assert permission[0]["payload"]["auto_approved"] is True
+
+
+async def test_permission_request_frame_suppressed_when_hooked() -> None:
+    """permission_hook 結線済みでは broker 側の approval_requested に譲る.
+
+    自動解決を騙す permission_requested frame が出ないことだけを検証する
+    (broker 経由の承認 frame 自体は test_ui_bridge_monitor_approval_frames が担う)。
+    """
+    service, _ = await _service_with(_permission_events())
+    service._hitl_hooked = True
+    thread = await service.create_thread(title="相談")
+    await service.post_turn(thread.thread_id, "ゴミ出しのルールを作って")
+    await _finish_pump(service, thread.thread_id)
+
+    assert "permission_requested" not in _frame_types(service, thread.thread_id)
+
+
+def test_default_runtime_wires_broker_as_permission_hook() -> None:
+    """既定構成 (§2.5.4) は provider へ broker.request_permission を結ぶ."""
+    service = ChatService(settings=_settings())
+    assert service._hitl_hooked is True
+    hook = service._runtime._provider.permission_hook
+    assert hook is not None
+    assert hook.__self__ is service._broker
+    assert hook.__name__ == "request_permission"
+
+
+@pytest.mark.asyncio
+async def test_resolve_approval_writes_audit_entry() -> None:
+    """resolve_approval は AuditTrail.record 契約 (kind/actor/target) で監査する.
+
+    以前は存在しない kwargs で呼び TypeError になっていた回归 (承認 REST が 500)。
+    """
+    service, _ = await _service_with(
+        _permission_events(), session_idle_timeout_seconds=0
+    )
+    thread = await service.create_thread(title="相談")
+    service._sessions["sess-audit"] = thread.thread_id
+    prompt = PermissionPrompt(
+        prompt_id="appr-audit",
+        session_id="sess-audit",
+        tool_name="propose_rule",
+    )
+    pending = asyncio.create_task(
+        service._broker.request_permission(prompt, tool_call_id="call-a")
+    )
+    await asyncio.sleep(0)
+
+    result = await service.resolve_approval("appr-audit", approved=True)
+    outcome = await pending
+    assert result["status"] == "approved"
+    assert outcome.approved is True
+
+    entries = service._audit.entries("approval")
+    assert len(entries) == 1
+    assert entries[0].action == "approval_resolved"
+    assert entries[0].actor == "family"
+    assert entries[0].detail["approval_id"] == "appr-audit"
+    assert entries[0].detail["conversation_id"] == thread.thread_id
+
+
+@pytest.mark.asyncio
+async def test_approval_frames_bridge_to_thread_series() -> None:
+    """broker の承認 frame がスレッド series にも届く (AG-UI は hub を読まない).
+
+    ApprovalBroadcaster は MonitorHub 専用配信なので、ChatService が
+    listener を bridging しないと UI の承認カードが出ない。resolve 側も
+    同様に approval_resolved が series へ流れること。
+    """
+    service, _ = await _service_with(
+        _permission_events(), session_idle_timeout_seconds=0
+    )
+    await service.start()
+    try:
+        thread = await service.create_thread(title="相談")
+        service._sessions["sess-bridge"] = thread.thread_id
+        prompt = PermissionPrompt(
+            prompt_id="appr-bridge",
+            session_id="sess-bridge",
+            tool_name="propose_rule",
+            tool_call_id="call-1",
+        )
+        pending = asyncio.create_task(
+            service._broker.request_permission(prompt, tool_call_id="call-1")
+        )
+        await asyncio.sleep(0)
+
+        requested = [
+            frame_item
+            for frame_item in service.frames(thread.thread_id)
+            if frame_item["event_type"] == "approval_requested"
+        ]
+        assert len(requested) == 1
+        assert requested[0]["payload"]["approval"]["approval_id"] == "appr-bridge"
+        assert requested[0]["payload"]["approval"]["tool_call_id"] == "call-1"
+
+        await service.resolve_approval("appr-bridge", approved=True)
+        await pending
+        resolved = [
+            frame_item
+            for frame_item in service.frames(thread.thread_id)
+            if frame_item["event_type"] == "approval_resolved"
+        ]
+        assert resolved
+        assert resolved[0]["payload"]["action"] == "family"
+        assert resolved[0]["payload"]["approval"]["status"] == "approved"
+
+        # session 未対応 (他 thread の承認) は別 thread series を汚さない
+        orphan = PermissionPrompt(
+            prompt_id="appr-orphan",
+            session_id="sess-nowhere",
+            tool_name="propose_rule",
+        )
+        orphan_task = asyncio.create_task(
+            service._broker.request_permission(orphan, tool_call_id="call-2")
+        )
+        await asyncio.sleep(0)
+        leaked = [
+            frame_item
+            for frame_item in service.frames(thread.thread_id)
+            if frame_item["event_type"].startswith("approval_")
+            and frame_item["payload"]["approval"]["approval_id"] == "appr-orphan"
+        ]
+        assert leaked == []
+        await service.resolve_approval("appr-orphan", approved=False)
+        await orphan_task
+    finally:
+        await service.stop()

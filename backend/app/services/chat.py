@@ -20,14 +20,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from app.agent import AgentRuntime
+from app.agent import AgentRuntime, CopilotAgentProvider
 from app.agent.events import AgentEvent, AgentEventType
-from app.agent.permissions import PermissionBroker
+from app.agent.permissions import PermissionBroker, PermissionRecord
 from app.clock import tokyo_iso, tokyo_now
 from app.config import Settings, load_settings
 from app.services.advisor import HOUSEHOLD_ADVISOR_SYSTEM_MESSAGE
 from app.services.agent_tools import AgentRuleContext, build_agent_rule_tools
 from app.services.audit import (
+    AUDIT_ACTORS,
     AuditTrail,
     ConversationLog,
     ConversationTurn,
@@ -211,8 +212,6 @@ class ChatService:
         monitor_heartbeat_seconds: float | None = None,
     ) -> None:
         self._settings = settings if settings is not None else load_settings()
-        self._owns_runtime = runtime is None
-        self._runtime = runtime if runtime is not None else AgentRuntime(self._settings)
         # chat glue が呼ぶ approvals(session_id=...) / resolve_permission は
         # permissions_api.PermissionBrokerFacade 側の名前 (§4/§5)。
         self._broker = (
@@ -222,6 +221,23 @@ class ChatService:
                 timeout_seconds=self._settings.permission_timeout_seconds
             )
         )
+        self._owns_runtime = runtime is None
+        # §2.5.4: approval_mode="ask" tool を family 判断で待機させる。runtime を
+        # 渡さない既定構成では broker の request_permission を permission_hook に
+        # 結ぶ (§12.4 slice A の自動解決は Phase 3 で終了)。外部注入 runtime は
+        # 呼び出し側の結線に従う。
+        self._hitl_hooked = False
+        if runtime is not None:
+            self._runtime = runtime
+        else:
+            self._runtime = AgentRuntime(
+                self._settings,
+                provider=CopilotAgentProvider(
+                    self._settings,
+                    permission_hook=self._broker.request_permission,
+                ),
+            )
+            self._hitl_hooked = True
         self._rules = rules if rules is not None else RuleStore()
         self._logs = logs if logs is not None else ConversationLog()
         self._judgments = judgments if judgments is not None else JudgmentStore()
@@ -273,9 +289,12 @@ class ChatService:
             return
         if self._owns_runtime:
             await self._runtime.start()
+        # 承認 frame は MonitorHub だけでなくスレッド series にも流す。
+        # AG-UI のスレッド購読は hub を参照しないため、ここへ bridging
+        # しないと UI に承認カードが届かない。
         self._broker.set_listeners(
-            on_publish=self._approvals.on_publish,
-            on_resolve=self._approvals.on_resolve,
+            on_publish=self._on_approval_publish,
+            on_resolve=self._on_approval_resolve,
         )
         self._started = True
         if self._settings.session_idle_timeout_seconds > 0:
@@ -471,6 +490,47 @@ class ChatService:
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(dict(frame_dict))
         return frame_dict
+
+    def _on_approval_publish(self, record: PermissionRecord) -> None:
+        self._approvals.on_publish(record)
+        self._bridge_approval_frame(MonitorEventType.APPROVAL_REQUESTED, record)
+
+    def _on_approval_resolve(
+        self,
+        record: PermissionRecord,
+        *,
+        resolved_by: str,
+    ) -> None:
+        self._approvals.on_resolve(record, resolved_by=resolved_by)
+        self._bridge_approval_frame(
+            MonitorEventType.APPROVAL_RESOLVED,
+            record,
+            action=resolved_by,
+        )
+
+    def _bridge_approval_frame(
+        self,
+        event_type: MonitorEventType,
+        record: PermissionRecord,
+        *,
+        action: str | None = None,
+    ) -> None:
+        """承認 frame を対応スレッドの series にも配信する.
+
+        ApprovalBroadcaster は MonitorHub 専用なので AG-UI のスレッド購読へ
+        届かない. payload は broadcaster と同一 shape (nested approval) で
+        reducer の recordApproval が読む form に揃える.
+        """
+        thread_id = self._sessions.get(record.prompt.session_id)
+        if thread_id is None:
+            return
+        thread = self._threads.get(thread_id)
+        if thread is None:
+            return
+        payload: dict[str, Any] = {"approval": record.to_dict()}
+        if action is not None:
+            payload["action"] = action
+        self._publish_monitor(thread, event_type, payload)
 
     def _next_frame_seq(self, thread_id: str) -> int:
         seq = self._seq.get(thread_id, 0) + 1
@@ -1098,18 +1158,21 @@ class ChatService:
             ):
                 self._apply_tool_event(thread, record, state, event)
             elif event.type is AgentEventType.PERMISSION_REQUEST:
-                # provider に permission_hook を結んでいない slice A では自動解決
-                # のため approval 登録なしの通知 frame に留める (§12.4).
-                self._publish_monitor(
-                    thread,
-                    MonitorEventType.PERMISSION_REQUESTED,
-                    {
-                        "auto_approved": True,
-                        "message": f"tool 実行の承認要求: {event.tool_name}",
-                        "tool_name": event.tool_name or "",
-                    },
-                    turn_id=record.turn_id,
-                )
+                # permission_hook を結んだ構成では broker 側の approval_requested
+                # frame が承認 UI を駆動するため、自動解決を騙す通知は出さない。
+                # hook 非接続の runtime を注入した構成 (slice A 互換) では従来どおり
+                # 自動解決の通知 frame に留める (§12.4)。
+                if not self._hitl_hooked:
+                    self._publish_monitor(
+                        thread,
+                        MonitorEventType.PERMISSION_REQUESTED,
+                        {
+                            "auto_approved": True,
+                            "message": f"tool 実行の承認要求: {event.tool_name}",
+                            "tool_name": event.tool_name or "",
+                        },
+                        turn_id=record.turn_id,
+                    )
             elif event.type is AgentEventType.SESSION_ERROR:
                 state.error_payload = {
                     "code": "provider_session_error",
@@ -1505,13 +1568,26 @@ class ChatService:
         )
         conversation_id = self._sessions.get(record.prompt.session_id)
         if conversation_id is not None and conversation_id in self._threads:
+            # policy-* 等は audit actor 規格に寄せて、元値は detail に残す。
+            actor = (
+                decided_by
+                if decided_by in AUDIT_ACTORS
+                else "policy"
+                if decided_by.startswith("policy")
+                else "system"
+            )
             self._audit.record(
-                "approval_resolved" if approved else "approval_rejected",
-                actor=decided_by,
-                approval_id=approval_id,
-                conversation_id=conversation_id,
-                session_id=record.prompt.session_id,
-                tool_name=record.prompt.tool_name,
+                action="approval_resolved" if approved else "approval_rejected",
+                actor=actor,
+                detail={
+                    "approval_id": approval_id,
+                    "conversation_id": conversation_id,
+                    "decided_by": decided_by,
+                    "session_id": record.prompt.session_id,
+                    "tool_name": record.prompt.tool_name,
+                },
+                kind="approval",
+                target=approval_id,
             )
         return record.to_dict()
 

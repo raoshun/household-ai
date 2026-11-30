@@ -65,7 +65,11 @@ function formatArguments(args: Record<string, unknown> | null): string {
   }
 }
 
-export default function ApprovalsScreen({ runtime = {} }: ApprovalsScreenProps) {
+// デフォルトの runtime は共有の不変オブジェクト (毎レンダー新規リテラルだと
+// resolved が不安定になりロード effect が無限再走する)。
+const EMPTY_RUNTIME: Partial<ApprovalsRuntime> = {}
+
+export default function ApprovalsScreen({ runtime = EMPTY_RUNTIME }: ApprovalsScreenProps) {
   const resolved = useMemo<ApprovalsRuntime>(
     () => ({ ...defaultApprovalsRuntime, ...runtime }),
     [runtime],
