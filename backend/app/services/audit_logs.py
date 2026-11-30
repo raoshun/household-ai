@@ -87,6 +87,67 @@ class AuditLogRepository:
             conn.commit()
             return int(cursor.lastrowid or 0)
 
+    def list_page(
+        self,
+        *,
+        kind: str | None = None,
+        actor: str | None = None,
+        resource_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """audit_logs を新しい順 (id DESC) で 1 ページ返し、条件total を添える。
+
+        行は README §11.7 列を snake key とし、details_json は parse して
+        ``details`` (決定 4.5)。session_id は §12.4 の join に従い
+        details.session_id の完全一致で絞る (json_extract が使えない壊れた
+        details_json は一致しない)。kind は resource_type 列の値。
+        """
+        conditions: list[str] = []
+        params: list[Any] = []
+        if kind is not None:
+            conditions.append("resource_type = ?")
+            params.append(kind)
+        if actor is not None:
+            conditions.append("actor = ?")
+            params.append(actor)
+        if resource_id is not None:
+            conditions.append("resource_id = ?")
+            params.append(resource_id)
+        if session_id is not None:
+            conditions.append("json_extract(details_json, '$.session_id') = ?")
+            params.append(session_id)
+        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        page_limit = min(max(int(limit), 1), 500)
+        page_offset = max(int(offset), 0)
+        with closing(connect(self._db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, actor, action, resource_type, resource_id,"
+                " details_json, created_at"
+                f" FROM audit_logs{where}"
+                " ORDER BY id DESC LIMIT ? OFFSET ?",
+                (*params, page_limit, page_offset),
+            ).fetchall()
+            total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM audit_logs{where}", tuple(params)
+                ).fetchone()[0]
+            )
+        return [
+            {
+                "id": int(row["id"]),
+                "actor": row["actor"],
+                "action": row["action"],
+                "resource_type": row["resource_type"],
+                "resource_id": row["resource_id"],
+                "details": _load_detail(row["details_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ], total
+
     def load_recent(self, limit: int) -> tuple[list[AuditEntry], int]:
         """直近 limit 件 (古い順) と DB の最大 id を返す (起動時 rehydrate 用)。
 
