@@ -5,6 +5,8 @@
   値の filtering は行わず、unknown query を弾かない事だけを固定する)。
 - `POST /api/judgments` → 同一 JudgmentStore へ record。201 を返す。
 - `GET /api/monitor/health` → monitor hub の健全性 (per-session は Phase 4)。
+- Phase 4 決定 4.5: `GET /api/audit`・`GET /api/audit/timeline`・
+  `GET /api/history/judgment-logs` は DB 台帳の直接読み出し (上記と別物)。
 - 認証は rules / chat と同じ HTTP Basic (決定 1.27)。
 """
 
@@ -12,12 +14,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 
 from app.api.chat import get_chat_service
 from app.api.rules import require_api_user
+from app.services.audit_logs import AuditLogRepository
 from app.services.chat import ChatService
+from app.services.judgment_logs import JudgmentLogStore
 
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
 
@@ -81,3 +85,63 @@ async def create_judgment(
 async def monitor_health(service: ChatServiceDep) -> dict[str, Any]:
     """monitor hub の subscriber 数と replay limit (決定 3.5)。"""
     return service.monitor_health()
+
+
+# ---------------------------------------------------------------------------
+# 監査・judgment_logs 閲覧 REST (Phase 4 決定 4.5)
+# ---------------------------------------------------------------------------
+
+LimitQuery = Annotated[int, Query(ge=1, le=500)]
+OffsetQuery = Annotated[int, Query(ge=0)]
+
+
+def _audit_repository(request: Request) -> AuditLogRepository:
+    return AuditLogRepository(request.app.state.rules_db_path)
+
+
+def _judgment_log_store(request: Request) -> JudgmentLogStore:
+    return JudgmentLogStore(request.app.state.rules_db_path)
+
+
+@history_router.get("/api/audit")
+async def list_audit(
+    request: Request,
+    kind: Annotated[str | None, Query()] = None,
+    actor: Annotated[str | None, Query()] = None,
+    resource_id: Annotated[str | None, Query()] = None,
+    limit: LimitQuery = 50,
+    offset: OffsetQuery = 0,
+) -> dict[str, Any]:
+    """audit_logs 一覧 (新しい順 id DESC)。行は §11.7 列 + parse 済み details。"""
+    entries, total = _audit_repository(request).list_page(
+        kind=kind, actor=actor, resource_id=resource_id, limit=limit, offset=offset
+    )
+    return {"entries": entries, "total": total}
+
+
+@history_router.get("/api/audit/timeline")
+async def get_audit_timeline(
+    request: Request,
+    session_id: Annotated[str, Query(min_length=1)],
+    limit: LimitQuery = 50,
+    offset: OffsetQuery = 0,
+) -> dict[str, Any]:
+    """detail.session_id 完全一致の audit_logs (AuditTrail.timeline の永続版)。"""
+    entries, total = _audit_repository(request).list_page(
+        session_id=session_id, limit=limit, offset=offset
+    )
+    return {"entries": entries, "total": total}
+
+
+@history_router.get("/api/history/judgment-logs")
+async def list_judgment_logs(
+    request: Request,
+    conversation_id: Annotated[str | None, Query()] = None,
+    limit: LimitQuery = 50,
+    offset: OffsetQuery = 0,
+) -> dict[str, Any]:
+    """judgment_logs 一覧 (新しい順 id DESC)。rich judgments とは別物 (決定 4.5)。"""
+    logs, total = _judgment_log_store(request).list_page(
+        conversation_id=conversation_id, limit=limit, offset=offset
+    )
+    return {"logs": logs, "total": total}
