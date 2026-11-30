@@ -135,3 +135,36 @@ def test_id_collision_falls_back_with_explicit_ids(db_path: Path) -> None:
     assert len(trail.entries()) == 2
     next_entry = _record(trail, action="新規")
     assert next_entry.entry_id == "aud-000003"
+
+
+# ---------------------------------------------------------------------------
+# actor 検証 (決定 4.4: ルール変更の actor は認証ユーザー名)
+# ---------------------------------------------------------------------------
+
+
+def test_actor_accepts_spec_values_and_usernames() -> None:
+    trail = AuditTrail()
+    for actor in ("family", "policy", "system", "agent", "parent-a", "父-1", "a@b.c"):
+        trail.record(
+            kind="rule_mutation",
+            actor=actor,
+            action="実行",
+            target="rule-1",
+        )
+    assert [entry.actor for entry in trail.entries()] == [
+        "family",
+        "policy",
+        "system",
+        "agent",
+        "parent-a",
+        "父-1",
+        "a@b.c",
+    ]
+
+
+def test_actor_rejects_unknown_format() -> None:
+    trail = AuditTrail()
+    with pytest.raises(ValueError, match="actor"):
+        trail.record(kind="rule_mutation", actor="bad actor", action="実行", target="t")
+    with pytest.raises(ValueError, match="actor"):
+        trail.record(kind="rule_mutation", actor="", action="実行", target="t")
