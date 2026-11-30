@@ -12,7 +12,9 @@
 
 import type {
   AgentCapabilitiesDto,
+  AppliedRuleDto,
   ApprovalId,
+  AuditLogEntryDto,
   ApprovalRecord,
   ChatSessionCreateDto,
   ChatSessionDto,
@@ -23,6 +25,7 @@ import type {
   FramesPageDto,
   HealthDto,
   JudgmentDto,
+  JudgmentLogRowDto,
   ProblemDetail,
   RuleBodyDto,
   RuleConflictDto,
@@ -652,6 +655,8 @@ export const apiPaths = {
   approvalsResolvePending: "/api/approvals/resolve-pending",
   judgments: "/api/history/judgments",
   judgmentCreate: "/api/judgments",
+  judgmentLogs: "/api/history/judgment-logs",
+  auditLogs: "/api/audit",
 } as const;
 
 /* ------------------------------------------------------------------ endpoints */
@@ -1107,3 +1112,104 @@ export const pinnedVersions = {
   copilotKit: "1.87.0",
   agUi: "1.0.4",
 } as const;
+
+/* ------------------------------------------- Phase 4 決定 4.5/4.6 閲覧 API */
+
+function toAppliedRuleDto(raw: unknown): AppliedRuleDto {
+  const r = asRecord(raw);
+  return {
+    ruleId: pickStringOr(r, "", "rule_id", "ruleId"),
+    version: pickNumber(r, "version") ?? null,
+    source: pickString(r, "source") ?? null,
+    toolName: pickString(r, "tool_name", "toolName") ?? null,
+  };
+}
+
+function toJudgmentLogRowDto(raw: unknown): JudgmentLogRowDto {
+  const r = asRecord(raw);
+  return {
+    id: pickNumber(r, "id") ?? 0,
+    conversationId: pickStringOr(r, "", "conversation_id", "conversationId", "thread_id"),
+    messageId: pickString(r, "message_id", "messageId") ?? null,
+    appliedRules: pickArray(r, "applied_rules", "appliedRules").map(toAppliedRuleDto),
+    provider: pickString(r, "provider") ?? null,
+    model: pickString(r, "model") ?? null,
+    createdAt: pickString(r, "created_at", "createdAt") ?? null,
+  };
+}
+
+function toAuditLogEntryDto(raw: unknown): AuditLogEntryDto {
+  const r = asRecord(raw);
+  return {
+    id: pickNumber(r, "id") ?? 0,
+    actor: pickStringOr(r, "", "actor"),
+    action: pickStringOr(r, "", "action"),
+    // backend は §11.7 の resource_type / resource_id を返す (contract では kind / target)。
+    kind: pickStringOr(r, "", "resource_type", "resourceType", "kind"),
+    target: pickString(r, "resource_id", "resourceId", "target") ?? null,
+    details: asRecord(pickValue(r, "details", "details_json", "detailsJson")),
+    createdAt: pickString(r, "created_at", "createdAt") ?? null,
+  };
+}
+
+/** `GET /api/history/judgment-logs` → 判断ログ ページ (新しい順、決定 4.6)。 */
+export async function fetchJudgmentLogs(
+  options: {
+    conversationId?: string;
+    limit?: number;
+    offset?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{ logs: JudgmentLogRowDto[]; total: number }> {
+  const query = new URLSearchParams();
+  if (options.conversationId) {
+    query.set("conversation_id", options.conversationId);
+  }
+  query.set("limit", String(options.limit ?? 50));
+  if (options.offset) {
+    query.set("offset", String(options.offset));
+  }
+  const data = await requestJson<unknown>(
+    `${apiPaths.judgmentLogs}?${query.toString()}`,
+    { signal: options.signal },
+  );
+  const rec = asRecord(data);
+  const rows =
+    rec["logs"] === undefined && Array.isArray(data) ? data : pickArray(rec, "logs", "items");
+  const total = pickNumber(rec, "total") ?? rows.length;
+  return { logs: rows.map(toJudgmentLogRowDto), total };
+}
+
+/** `GET /api/audit` → 監査ログ ページ (新しい順、決定 4.6)。kind/actor で絞る。 */
+export async function fetchAuditLogs(
+  options: {
+    kind?: string;
+    actor?: string;
+    limit?: number;
+    offset?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{ entries: AuditLogEntryDto[]; total: number }> {
+  const query = new URLSearchParams();
+  if (options.kind) {
+    query.set("kind", options.kind);
+  }
+  if (options.actor) {
+    query.set("actor", options.actor);
+  }
+  query.set("limit", String(options.limit ?? 50));
+  if (options.offset) {
+    query.set("offset", String(options.offset));
+  }
+  const data = await requestJson<unknown>(
+    `${apiPaths.auditLogs}?${query.toString()}`,
+    { signal: options.signal },
+  );
+  const rec = asRecord(data);
+  const rows =
+    rec["entries"] === undefined && Array.isArray(data)
+      ? data
+      : pickArray(rec, "entries", "items");
+  const total = pickNumber(rec, "total") ?? rows.length;
+  return { entries: rows.map(toAuditLogEntryDto), total };
+}
