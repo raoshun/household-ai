@@ -264,6 +264,8 @@ def test_rehydrate_replays_transcript_frames(db_path: str) -> None:
     assert started[0]["turn_id"] == f"{thread_id}:t0"
     assert started[0]["payload"]["input_preview"] == "おふろの相談"
     assert completed[0]["payload"]["text"] == "了解"
+    # frontend の frame 正規化は text_preview を読むため、復元 frame でも両_key を保つ
+    assert completed[0]["payload"]["text_preview"] == "了解"
     assert completed[0]["payload"]["message_id"] == f"{thread_id}:m2"
     assert finished[0]["payload"]["stop_reason"] == "end_turn"
 
