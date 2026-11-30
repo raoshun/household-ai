@@ -30,13 +30,14 @@ def test_real_migrations_dir_holds_expected_scripts() -> None:
     assert names == [
         "0001_create_rule_tables.sql",
         "0002_create_rule_search_index.sql",
+        "0003_create_history_tables.sql",
     ]
 
 
 def test_real_migrations_create_tables_and_fts_index(tmp_path) -> None:
     conn = connect(tmp_path / "household.db")
     applied = apply_migrations(conn)
-    assert applied == 2
+    assert applied == 3
     names = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -47,6 +48,10 @@ def test_real_migrations_create_tables_and_fts_index(tmp_path) -> None:
         "approvals",
         "judgment_logs",
         "rule_search_index",
+        # 0003 (Phase 4 契約 決定 4.1/4.3)
+        "audit_logs",
+        "conversations",
+        "messages",
     } <= names
     # 決定 1.22: 0002 の ALTER TABLE rule_versions ADD COLUMN summary text に
     # より実 DB へ反映される

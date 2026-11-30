@@ -38,6 +38,7 @@ from app.api.rules import register_rule_problem_rules
 from app.api.rules import router as rules_router
 from app.config import Settings, load_settings
 from app.db.database import init_database
+from app.services.audit_logs import build_persistent_audit_trail
 from app.services.chat import ChatService
 from app.services.exceptions import ProblemEmitter
 
@@ -63,7 +64,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # chat service は startup で provider runtime も 起動 する が、ollama 等 が
         # 居 ない 環境 でも liveness / rules endpoint を 死なせ ない ため 失敗 は
         # warning に 留める (chat endpoint は 後 の request で 明示 的 に 失敗 する)。
-        chat = ChatService(settings=cfg)
+        # 監査台帳 は DB sink 付き で 組み、audit_logs の 直近 を 再読込 し 直す
+        # (Phase 4 契約 決定 4.2。DB 初期化 直後 な ので migration 適用 済み)。
+        chat = ChatService(
+            settings=cfg,
+            audit=build_persistent_audit_trail(cfg.database_path),
+        )
         try:
             await chat.start()
         except Exception:  # 起動失敗でも app は生かす (chat 機能のみ downgrade)

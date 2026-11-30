@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from app.clock import tokyo_iso
@@ -499,16 +501,27 @@ class AuditEntry:
         }
 
 
+class AuditSink(Protocol):
+    """AuditTrail の追記を受け取る永続化先のプロトコル (契約 決定 4.2)。"""
+
+    def record(self, entry: AuditEntry) -> None: ...
+
+
 class AuditTrail:
     """§9.6 / §11 監査 trace。detail に秘密情報 (token 等) は保存しない。"""
 
-    def __init__(self, max_entries: int = 10_000) -> None:
+    def __init__(
+        self,
+        max_entries: int = 10_000,
+        sink: AuditSink | None = None,
+    ) -> None:
         if max_entries <= 0:
             msg = "max_entries は正の整数で指定して下さい"
             raise ValueError(msg)
         self._entries: list[AuditEntry] = []
         self._max_entries = max_entries
         self._sequence = 0
+        self._sink = sink
 
     def record(
         self,
@@ -538,7 +551,28 @@ class AuditTrail:
         self._entries.append(entry)
         if len(self._entries) > self._max_entries:
             self._entries.pop(0)
+        if self._sink is not None:
+            # 永続化失敗で監査記録自体を止めない (契約 決定 4.2)。
+            with contextlib.suppress(Exception):
+                self._sink.record(entry)
         return entry
+
+    def restore(self, entries: Sequence[AuditEntry], next_sequence: int = 0) -> None:
+        """DB から再読したエントリでメモリ台帳を初期化する (起動時のみ想定)。
+
+        検証済み行を投入するための専用 API のため、record() と異なり kind/actor
+        の妥当性検証は行わない。max_entries を超える分 (旧エントリ) は破すて、
+        entry_id 連番は next_sequence (DB の max id) 以上へ進める。これにより
+        再起動後の新規 entry_id が DB の既存 id と衝突しない。
+        """
+        restored = list(entries)
+        self._entries = restored[-self._max_entries :] if restored else []
+        sequence = next_sequence
+        for entry in restored:
+            head, _, digits = entry.entry_id.partition("-")
+            if head == "aud" and digits.isdigit():
+                sequence = max(sequence, int(digits))
+        self._sequence = max(self._sequence, sequence)
 
     def _next_entry_id(self) -> str:
         self._sequence += 1
@@ -569,6 +603,7 @@ __all__ = [
     "AUDIT_ACTORS",
     "AUDIT_KINDS",
     "AuditEntry",
+    "AuditSink",
     "AuditTrail",
     "ConversationLog",
     "ConversationTurn",
