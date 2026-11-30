@@ -563,6 +563,37 @@ class ChatService:
             )
             self._turns.setdefault(thread_id, []).append(record)
             self._turn_by_id[turn_id] = record
+            # 復元会話の transcript は frame replay で描画されるため、終端 turn の
+            # frame を決まった順で再払い出す (決定 4.7: 再起動後も会話本文を残す).
+            thread = self._threads.get(thread_id)
+            if thread is not None:
+                self._publish_monitor(
+                    thread,
+                    MonitorEventType.AGENT_RUN_STARTED,
+                    {
+                        "text": pending_user.content,
+                        "input_preview": pending_user.content,
+                    },
+                    turn_id=turn_id,
+                )
+                if pending_message_id:
+                    self._publish_monitor(
+                        thread,
+                        MonitorEventType.MESSAGE_COMPLETE,
+                        {"message_id": pending_message_id, "text": pending_text},
+                        turn_id=turn_id,
+                    )
+                self._publish_monitor(
+                    thread,
+                    MonitorEventType.RUN_FINISHED,
+                    {
+                        "message_id": pending_message_id or None,
+                        "session_id": None,
+                        "stop_reason": stop_reason,
+                        "timed_out": False,
+                    },
+                    turn_id=turn_id,
+                )
             pending_user = None
             pending_text = ""
             pending_message_id = ""
@@ -1274,7 +1305,8 @@ class ChatService:
         started = self._publish_monitor(
             thread,
             MonitorEventType.AGENT_RUN_STARTED,
-            {"text": text},
+            # input_preview は Transcript の user 発言描画が読む key (決定 4.5).
+            {"text": text, "input_preview": text},
             turn_id=record.turn_id,
         )
         # _active_turns 登録後に task を起動し、finally の掃除と競合させない.
