@@ -73,6 +73,9 @@ lint: ## gate の lint 工程だけを実行 (working tree を mount して実�
 test: ## gate の unit test 工程だけを実行 (working tree を mount して実行)
 	docker run --rm $(SRC_MOUNTS) $(IMAGE) sh -c "python -m pytest -q -p no:cacheprovider --tb=short -rf"
 
+verify-integrity: ## 運用 DB の整合性を検査 (api service の volume を pinned image で読む)
+	@$(COMPOSE) run --rm --no-deps -T -v $(CURDIR)/backend/app:/app/backend/app:ro api python -m app.cli.integrity
+
 fmt: ## host の git 管理 source を image 内の ruff で format (repo を /mnt/repo へ mount)
 	docker run --rm --user "$$(id -u):$$(id -g)" -e RUFF_CACHE_DIR=/tmp/ruff-cache -v $$PWD:/mnt/repo -w /mnt/repo/backend $(IMAGE) sh -c "ruff format app ../tests"
 
