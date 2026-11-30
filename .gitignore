@@ -26,3 +26,6 @@ copilot-runtime/
 # エディタ・OS 生成物
 .DS_Store
 *.log
+
+# バックアップ出力 (scripts/backup.sh の既定先)
+backups/

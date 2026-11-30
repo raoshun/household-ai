@@ -12,6 +12,7 @@ EVIDENCE ?= docs/evidence
 PROOF_TOOLS ?= custom
 
 .PHONY: help build build-offline up down logs gate proof gate-auth-connect probe lint test fmt runtime-mirror
+.PHONY: verify-integrity backup
 .PHONY: runtime-serve verify-pinned prove-offline prove-offline-negative prove-offline-runtime
 .PHONY: prove-manifest-version-tamper prove-manifest-digest-tamper
 .PHONY: compose-claims-stage prove-compose-claims prove-compose-claims-tamper gate-compose-claims
@@ -75,6 +76,9 @@ test: ## gate の unit test 工程だけを実行 (working tree を mount して
 
 verify-integrity: ## 運用 DB の整合性を検査 (api service の volume を pinned image で読む)
 	@$(COMPOSE) run --rm --no-deps -T -v $(CURDIR)/backend/app:/app/backend/app:ro api python -m app.cli.integrity
+
+backup: ## バックアップ作成 (BACKUP_DEST 既定: ./backups、実体は scripts/backup.sh)
+	@bash scripts/backup.sh $(BACKUP_DEST)
 
 fmt: ## host の git 管理 source を image 内の ruff で format (repo を /mnt/repo へ mount)
 	docker run --rm --user "$$(id -u):$$(id -g)" -e RUFF_CACHE_DIR=/tmp/ruff-cache -v $$PWD:/mnt/repo -w /mnt/repo/backend $(IMAGE) sh -c "ruff format app ../tests"
