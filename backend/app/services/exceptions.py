@@ -433,15 +433,26 @@ class ProblemEmitter:
             details_of=lambda exc: _request_validation_details(exc),
         )
         self._add_handler(app, RequestValidationError, request_validation_rule)
-        self._add_handler(app, Exception, self.fallback)
+        # 500 fallback は運用調査可能要件 (Phase 5 契約 決定 5.1) で traceback を
+        # ERROR ログに残す。request body は混ぜず、method・path と exception 自身だけ。
+        self._add_handler(app, Exception, self.fallback, log_exc=True)
 
     def _add_handler(
         self,
         app: FastAPI,
         exc_type: type[BaseException],
         rule: ProblemRule,
+        *,
+        log_exc: bool = False,
     ) -> None:
         def _handler(request: Request, exc: BaseException) -> JSONResponse:
+            if log_exc:
+                logger.error(
+                    "unhandled exception on %s %s",
+                    request.method,
+                    request.url.path,
+                    exc_info=exc,
+                )
             problem = rule.problem_for(exc)
             logger_request = getattr(request, "state", None)
             if logger_request is not None:
