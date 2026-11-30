@@ -12,12 +12,22 @@
 # から ${...} 経由で差し込む。Ollama 利用時は AI_API_KEY が必要ないため dummy のままでも動く。
 # 2026-11-10 実測: BYOK の chat と Custom Tool 実行には GitHub 凭证が不要 (凭证なしでも成功)。
 # 凭证が必要になるのは GitHub コネクタ / Connect 系を使う経路だけで、Phase 2 の検証 (#4) に送る。
+# Phase 5 契約 決定 5.5: ワーカー container のログ膨張を json-file rotation で抑える。
+# 設定の重複を防ぐため全 service 共通の anchor にして、各 service から参照する。
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   runtime:
     build:
       context: .
       dockerfile: backend/Dockerfile
     image: household-ai-runtime-test:0.1.0
+    restart: unless-stopped
+    logging: *default-logging
     volumes:
       # Phase 1 の API サーバー稼働に備え、SQLite state 置き場は named volume に置く
       # (:ro bind は image 内の .venv を隠すため避ける)
@@ -47,6 +57,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     image: household-ai-runtime-test:0.1.0
+    logging: *default-logging
     # backend/pyproject.toml が pytest 設定 (testpaths / pythonpath / asyncio_mode) を
     # 持つため、rootdir が backend/ になるよう workdir で引数なし実行する。
     # gate は image 内 COPY ではなく working tree の code を検証する (stale image 回避)。
@@ -69,6 +80,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     image: household-ai-runtime-test:0.1.0
+    logging: *default-logging
     environment:
       AI_PROVIDER: ollama
       AI_MODEL: ${AI_MODEL:-gemma4:e2b}
@@ -110,6 +122,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     image: household-ai-runtime-test:0.1.0
+    logging: *default-logging
     # gate と同じく working tree の code を読む (stale image 回避)。/app 直下を
     # 覆わず .venv を隠さない 2 mount のみ。probe は状態を自前 mkdtemp (/tmp) に置く。
     volumes:
@@ -136,6 +149,8 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     image: household-ai-runtime-test:0.1.0
+    restart: unless-stopped
+    logging: *default-logging
     # image の WORKDIR は /app/backend、PATH は /app/backend/.venv/bin を含む。
     command:
       - sh
@@ -187,6 +202,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     image: household-ai-runtime-test:0.1.0
+    logging: *default-logging
     volumes:
       - ./backend/app:/app/backend/app:ro
       - ./tests:/app/tests:ro
