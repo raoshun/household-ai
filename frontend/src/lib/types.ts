@@ -356,3 +356,35 @@ export interface TranscriptJoinKeys {
 export interface ConfigSummaryDto {
   entries: { name: string; envName: string; value: string; unit: string | null }[];
 }
+
+/** README §11.7 audit_logs の 1 行 (Phase 4 決定 4.5 `GET /api/audit`)。 */
+export interface AuditLogEntryDto {
+  id: number;
+  actor: string;
+  action: string;
+  /** DB の resource_type 列 (contract では kind と呼ぶ)。 */
+  kind: string;
+  /** DB の resource_id 列。null 可。 */
+  target: string | null;
+  details: Record<string, unknown>;
+  createdAt: string | null;
+}
+
+/** judgment_logs.applied_rules_json の 1 項目 (決定 2.8 の蓄積形)。 */
+export interface AppliedRuleDto {
+  ruleId: string;
+  version: number | null;
+  source: string | null;
+  toolName: string | null;
+}
+
+/** README §11.6 judgment_logs の 1 行 (Phase 4 決定 4.5 `GET /api/history/judgment-logs`)。 */
+export interface JudgmentLogRowDto {
+  id: number;
+  conversationId: string;
+  messageId: string | null;
+  appliedRules: AppliedRuleDto[];
+  provider: string | null;
+  model: string | null;
+  createdAt: string | null;
+}

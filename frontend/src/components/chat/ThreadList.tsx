@@ -5,6 +5,7 @@
  * pending approval 数は一覧バッジで示す (一覧が富情報になる程、UI の値が上がる)。
  */
 import { useState } from "react";
+import Link from "next/link";
 import type { ChatSessionDto, ThreadId } from "@/lib/types";
 import styles from "./ThreadList.module.css";
 
@@ -58,6 +59,9 @@ export function ThreadList({
         >
           新しいチャット
         </button>
+        <Link className={styles.historyLink} href="/history">
+          履歴
+        </Link>
       </div>
       {loading ? <p className={styles.empty}>読み込み中…</p> : null}
       {!loading && sessions.length === 0 ? (
