@@ -223,7 +223,7 @@ def test_startup_creates_database_and_rule_dirs(
     assert (tmp_path / "rules").is_dir()
     conn = sqlite3.connect(db_path)
     try:
-        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == 3
         tables = {
             str(row[0])
             for row in conn.execute(
